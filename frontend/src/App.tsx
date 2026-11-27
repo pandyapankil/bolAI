@@ -36,9 +36,10 @@ const style = {
 
 // ─── Persona quick-select ─────────────────────────────────────────────────────
 const PERSONAS = [
-  { name: 'Ramesh', phone: '+919810000001', lang: 'Hindi', color: '#f59e0b' },
-  { name: 'Lakshmi', phone: '+919810000002', lang: 'Tamil', color: '#8b5cf6' },
-  { name: 'Vishal', phone: '+919810000003', lang: 'Hinglish', color: '#06b6d4' },
+  { name: 'Ramesh', phone: '+919810000001', lang: 'Hindi', color: '#f59e0b', isNew: false },
+  { name: 'Lakshmi', phone: '+919810000002', lang: 'Tamil', color: '#8b5cf6', isNew: false },
+  { name: 'Vishal', phone: '+919810000003', lang: 'Hinglish', color: '#06b6d4', isNew: false },
+  { name: 'New Caller', phone: '+919810099999', lang: 'Hindi', color: '#10b981', isNew: true },
 ]
 
 // ─── Utility ─────────────────────────────────────────────────────────────────
@@ -49,7 +50,7 @@ function langBadge(lang: string) {
 }
 
 function stateBadge(state: string) {
-  const color = state === 'completed' ? C.green : state.includes('flow') ? C.accent : C.muted
+  const color = state === 'completed' ? C.green : state.includes('flow') ? C.accent : state.includes('resume') ? C.amber : C.muted
   return <span style={style.badge(color)}>{state}</span>
 }
 
@@ -65,6 +66,7 @@ export default function App() {
   const [isObscured, setIsObscured] = useState(false)
   const [callActive, setCallActive] = useState(false)
   const [selectedPersona, setSelectedPersona] = useState(PERSONAS[0])
+  const [customPhone, setCustomPhone] = useState('+919810099999')
   const [silenceCount, setSilenceCount] = useState(0)
   const [interruptLatency, setInterruptLatency] = useState<number | null>(null)
   const [lastReceipt, setLastReceipt] = useState<any>(null)
@@ -78,7 +80,7 @@ export default function App() {
   useEffect(() => {
     api.getStatus().then(setStatus).catch(() => {})
     refreshDashboard()
-    const id = setInterval(refreshDashboard, 3000)
+    const id = setInterval(refreshDashboard, 2500)
     return () => clearInterval(id)
   }, [refreshDashboard])
 
@@ -95,7 +97,8 @@ export default function App() {
     setLastReceipt(null)
     setSilenceCount(0)
     setInterruptLatency(null)
-    const r = await api.startCall(selectedPersona.phone)
+    const phoneToCall = selectedPersona.isNew ? customPhone : selectedPersona.phone
+    const r = await api.startCall(phoneToCall)
     setSessionId(r.session_id)
     setSession(r.session)
     setCallActive(true)
@@ -164,6 +167,26 @@ export default function App() {
   const drafts: any[] = dashboard?.ration_drafts || []
   const callbacks: any[] = dashboard?.callbacks || []
 
+  // Ensure all registered personas + any other callers with SMS show up in the simulator
+  const activeSmsPhones = Object.keys(smsByPhone)
+  const displaySmsCallers = PERSONAS.map(p => ({
+    name: p.name,
+    phone: p.isNew ? customPhone : p.phone,
+    lang: p.lang,
+    color: p.color,
+  }))
+  // Also append any phone numbers from DB that aren't already listed
+  activeSmsPhones.forEach(ph => {
+    if (!displaySmsCallers.some(c => c.phone === ph)) {
+      displaySmsCallers.push({
+        name: smsByPhone[ph].caller_name || 'Caller',
+        phone: ph,
+        lang: smsByPhone[ph].language?.toUpperCase() || 'SMS',
+        color: '#10b981',
+      })
+    }
+  })
+
   return (
     <div style={style.root}>
       {/* Key status banner */}
@@ -182,7 +205,7 @@ export default function App() {
       {/* Header */}
       <div style={style.header}>
         <span style={{ fontSize: 20, fontWeight: 800, color: C.accent }}>🎙 BolAI</span>
-        <span style={{ color: C.muted, fontSize: 13 }}>Native-Language Voice Agent — Indirapuram, Ghaziabad</span>
+        <span style={{ color: C.muted, fontSize: 13 }}>Native-Language Voice Agent — Indirapuram, Ghaziabad (Pure-Python State Machine)</span>
         <button style={{ ...style.btn(C.red), marginLeft: 'auto', fontSize: 11 }} onClick={doReset}>
           Reset Demo
         </button>
@@ -192,7 +215,7 @@ export default function App() {
       <div style={style.body}>
 
         {/* Left: Call Simulator */}
-        <div style={{ ...style.col, width: 360, minWidth: 320, borderRight: `1px solid ${C.border}` }}>
+        <div style={{ ...style.col, width: 370, minWidth: 330, borderRight: `1px solid ${C.border}` }}>
           {/* Persona picker */}
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Caller Persona</div>
@@ -212,9 +235,20 @@ export default function App() {
                 </button>
               ))}
             </div>
-            <div style={{ marginTop: 8, fontSize: 11, color: C.muted }}>
-              {selectedPersona.phone}
-            </div>
+            {selectedPersona.isNew ? (
+              <div style={{ marginTop: 8 }}>
+                <input
+                  style={{ ...style.input, fontSize: 12, padding: '4px 8px' }}
+                  value={customPhone}
+                  onChange={e => setCustomPhone(e.target.value)}
+                  placeholder="Enter custom phone e.g. +919810099999"
+                />
+              </div>
+            ) : (
+              <div style={{ marginTop: 8, fontSize: 11, color: C.muted }}>
+                {selectedPersona.phone}
+              </div>
+            )}
           </div>
 
           {/* Call controls */}
@@ -292,7 +326,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Centre: Live status + SMS */}
+        {/* Centre: Live status + SMS Simulator */}
         <div style={{ ...style.col, flex: 1, minWidth: 0 }}>
 
           {/* Live-call status */}
@@ -303,38 +337,41 @@ export default function App() {
                 <div><span style={{ color: C.muted }}>State: </span>{stateBadge(session.state)}</div>
                 <div><span style={{ color: C.muted }}>Lang: </span>{langBadge(session.language)}</div>
                 <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{session.sub_step}</code></div>
-                {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span>{session.pickup}</div>}
-                {session.destination && <div><span style={{ color: C.muted }}>Drop: </span>{session.destination}</div>}
-                {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span>{session.ride_type}</div>}
-                {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span>{session.restaurant}</div>}
-                {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span>{session.delivery_address}</div>}
+                {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span><strong>{session.pickup}</strong></div>}
+                {session.destination && <div><span style={{ color: C.muted }}>Drop: </span><strong>{session.destination}</strong></div>}
+                {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_type}</strong></div>}
+                {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span><strong>{session.restaurant}</strong></div>}
+                {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span><strong>{session.delivery_address}</strong></div>}
                 {session.booking_committed && <div><span style={style.tag(C.green)}>✓ Booked</span></div>}
                 {(session as any).food_ordered && <div><span style={style.tag(C.green)}>✓ Ordered</span></div>}
                 {session.silence_timeout_count > 0 && <div><span style={style.tag(C.amber)}>Silence ×{session.silence_timeout_count}</span></div>}
               </div>
             ) : (
-              <div style={{ color: C.muted, fontSize: 12 }}>No active call</div>
+              <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial".</div>
             )}
           </div>
 
-          {/* SMS Simulator */}
+          {/* SMS Simulator Panel */}
           <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
-            <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language)</div>
+            <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
             <div style={{ display: 'flex', gap: 8, flex: 1, overflow: 'hidden' }}>
-              {PERSONAS.map(p => {
+              {displaySmsCallers.map(p => {
                 const callerSms = smsByPhone[p.phone]
                 return (
-                  <div key={p.phone} style={{ flex: 1, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden' }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 6 }}>{p.name} ({p.lang})</div>
+                  <div key={p.phone} style={{ flex: 1, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 6, display: 'flex', justifyContent: 'space-between' }}>
+                      <span>{p.name} ({p.lang})</span>
+                      <span style={{ color: C.muted, fontSize: 10 }}>{p.phone}</span>
+                    </div>
                     <div style={{ flex: 1, overflowY: 'auto' as const }}>
-                      {callerSms ? callerSms.messages.map((msg: any, i: number) => (
+                      {callerSms && callerSms.messages.length > 0 ? callerSms.messages.map((msg: any, i: number) => (
                         <div key={i} style={{ background: C.card, borderRadius: 8, padding: 8, marginBottom: 6, fontSize: 11, whiteSpace: 'pre-wrap' as const, border: `1px solid ${C.border}` }}>
                           {msg.body}
                           <div style={{ color: C.muted, fontSize: 9, marginTop: 4 }}>
                             {new Date(msg.created_at * 1000).toLocaleTimeString()}
                           </div>
                         </div>
-                      )) : <div style={{ color: C.muted, fontSize: 11, textAlign: 'center', marginTop: 20 }}>No messages</div>}
+                      )) : <div style={{ color: C.muted, fontSize: 11, textAlign: 'center', marginTop: 30 }}>No messages yet</div>}
                     </div>
                   </div>
                 )
@@ -357,7 +394,7 @@ export default function App() {
                     <span style={style.badge(r.flow_type === 'ride' ? C.accent : r.flow_type === 'food' ? C.green : C.amber)}>
                       {r.flow_type}
                     </span>
-                    <span style={{ color: C.muted, fontSize: 9 }}>{r.caller_name} · {r.language?.toUpperCase()}</span>
+                    <span style={{ color: C.muted, fontSize: 9 }}>{r.caller_name || r.caller_phone} · {r.language?.toUpperCase()}</span>
                   </div>
                   <div style={{ whiteSpace: 'pre-wrap' as const, color: C.text, lineHeight: 1.5 }}>{r.receipt_text}</div>
                 </div>
@@ -373,6 +410,7 @@ export default function App() {
               <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
                 <div style={{ fontWeight: 700 }}>{d.full_name}</div>
                 <div style={{ color: C.muted }}>Ref: {d.reference} · {d.status}</div>
+                <div style={{ color: C.muted, fontSize: 10 }}>Card: {d.ration_card_number} · Helpline: {d.helpline}</div>
               </div>
             ))}
           </div>
@@ -383,8 +421,8 @@ export default function App() {
             {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}
             {callbacks.slice(0, 5).map((cb: any, i: number) => (
               <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
-                <div style={{ color: C.amber }}>{cb.caller_name || cb.caller_phone}</div>
-                <div style={{ color: C.muted }}>{cb.pending_step}</div>
+                <div style={{ color: C.amber, fontWeight: 700 }}>{cb.caller_name || cb.caller_phone}</div>
+                <div style={{ color: C.muted }}>Step: {cb.pending_step} ({cb.reason})</div>
                 <div style={{ color: C.muted, fontSize: 9 }}>Expires: {new Date(cb.expires_at * 1000).toLocaleTimeString()}</div>
               </div>
             ))}
