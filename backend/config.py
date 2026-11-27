@@ -16,9 +16,9 @@ TWILIO_PHONE_NUMBER: str = _env("TWILIO_PHONE_NUMBER")
 
 GEMINI_CONFIGURED: bool = bool(GEMINI_API_KEY)
 TWILIO_CONFIGURED: bool = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER)
-MODE: str = "voice_ready" if GEMINI_CONFIGURED else "text_simulation"
+MODE: str = "voice_ready" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED) else "text_simulation"
 
 BANNER_TEXT: str = (
-    "" if GEMINI_CONFIGURED
-    else "GEMINI_API_KEY not set — running in Text Simulation Mode (core flows fully functional)"
+    "" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
+    else "Key not set — add keys in .env to enable live voice"
 )

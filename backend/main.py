@@ -1,5 +1,5 @@
 """
-FastAPI application — HTTP JSON API + WebSocket text-sim + static SPA mount.
+FastAPI application — HTTP JSON API + WebSocket text-sim + Twilio voice + static SPA mount.
 """
 from __future__ import annotations
 import os
@@ -19,6 +19,7 @@ from .config import GEMINI_CONFIGURED, TWILIO_CONFIGURED, MODE, BANNER_TEXT
 from . import db
 from . import session_manager as sm
 from .dialogue.fixtures_loader import all_callers
+from .voice.twilio_handler import router as twilio_router
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -32,6 +33,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Include Twilio voice router
+app.include_router(twilio_router)
 
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "../frontend/dist")
 
