@@ -1,0 +1,85 @@
+{
+  "landmarks": [
+    { "name": "Sai Baba Mandir", "aliases": ["mandir"] },
+    { "name": "Sharma ji ki Dukaan", "aliases": ["kirana"] },
+    { "name": "Rajiv Chowk Metro", "aliases": ["metro station"] },
+    { "name": "Indira Nagar Gate", "aliases": [] },
+    { "name": "Railway Station", "aliases": ["station"] }
+  ],
+  "restaurants": [
+    {
+      "name": "Sharmaji Ka Dhaba",
+      "menu": [
+        { "item": "thali", "price": 120 },
+        { "item": "dal", "price": 60 },
+        { "item": "two roti", "price": 40 }
+      ],
+      "prep_minutes": 30
+    },
+    {
+      "name": "Annapurna Mess",
+      "menu": [
+        { "item": "dosa", "price": 60 },
+        { "item": "idli", "price": 40 },
+        { "item": "curd rice", "price": 50 }
+      ],
+      "prep_minutes": 25
+    },
+    {
+      "name": "Bhairo Chaat House",
+      "menu": [
+        { "item": "samosa", "price": 15 },
+        { "item": "pani puri", "price": 40 },
+        { "item": "aloo tikki", "price": 30 }
+      ],
+      "prep_minutes": 20
+    }
+  ],
+  "rides": [
+    { "type": "auto", "fare": 80, "eta_minutes": 6 },
+    { "type": "car", "fare": 210, "eta_minutes": 4 }
+  ],
+  "driver": {
+    "name": "Suresh",
+    "plate": "HR26 TK 4371"
+  },
+  "paperwork": {
+    "full_name": "Ram Kumar Sharma",
+    "ration_card_number": "44556677",
+    "address_landmark": "near Sai Baba Mandir",
+    "mobile": "9876543210",
+    "mock_id": "MOCK-ID-1234",
+    "reference": "RC-2024-1251",
+    "helpline": "1800000000",
+    "fields_to_confirm": [
+      "full_name",
+      "ration_card_number",
+      "address_landmark",
+      "mobile",
+      "mock_id"
+    ]
+  },
+  "callers": [
+    {
+      "name": "Ramesh",
+      "phone": "+919810000001",
+      "age": 58,
+      "language": "haryanvi_hindi",
+      "traits": ["mixes English words", "struggles to read SMS"]
+    },
+    {
+      "name": "Lakshmi",
+      "phone": "+919810000002",
+      "age": 67,
+      "language": "tamil",
+      "traits": ["speaks slowly and softly", "needs repetition", "needs two confirmations"]
+    },
+    {
+      "name": "Vishal",
+      "phone": "+919810000003",
+      "age": 34,
+      "language": "hinglish",
+      "traits": ["visually impaired", "prefers fast, concise responses"]
+    }
+  ]
+}
