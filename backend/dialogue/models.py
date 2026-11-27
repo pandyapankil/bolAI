@@ -1,0 +1,102 @@
+"""
+Session model and state machine enums.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+import time
+
+
+class DialogueState(str, Enum):
+    GREETING = "greeting"
+    LANGUAGE_SELECTION = "language_selection"
+    RIDE_FLOW = "ride_flow"
+    FOOD_FLOW = "food_flow"
+    PAPERWORK_FLOW = "paperwork_flow"
+    RECOVERY = "recovery"
+    RESUME_AFTER_DROP = "resume_after_drop"
+    COMPLETED = "completed"
+
+
+@dataclass
+class DialogueSession:
+    session_id: str
+    caller_phone: str
+    caller_name: Optional[str] = None
+    language: str = "hi"            # "hi" | "hinglish" | "ta"
+    state: DialogueState = DialogueState.GREETING
+    active_flow: Optional[str] = None  # "ride_flow" | "food_flow" | "paperwork_flow"
+    sub_step: str = "start"
+
+    # Ride slots
+    pickup: Optional[str] = None
+    destination: Optional[str] = None
+    ride_type: Optional[str] = None   # "auto" | "car"
+    booking_committed: bool = False
+
+    # Food slots
+    restaurant: Optional[str] = None
+    restaurant_eta: int = 0
+    cart: list = field(default_factory=list)   # list of {name, price, qty}
+    delivery_address: Optional[str] = None
+    food_ordered: bool = False
+
+    # Paperwork
+    paper_field_index: int = 0        # which of 5 fields we're confirming
+    paperwork_done: bool = False
+
+    # Recovery / retry
+    slot_retry_counts: dict = field(default_factory=dict)   # slot → count
+    obscured_pickup_count: int = 0
+    last_pending_slot: Optional[str] = None
+
+    # Drop / resume
+    resumed: bool = False
+    dropped_at: Optional[float] = None
+
+    # Silence timer
+    silence_timeout_count: int = 0
+
+    # For offer-choices recovery
+    pending_choices: list = field(default_factory=list)
+    pending_slot: Optional[str] = None
+
+    # For mid-flow task-switch guard
+    pending_cancel_confirm: bool = False
+
+    # Timestamp
+    created_at: float = field(default_factory=time.time)
+    last_active: float = field(default_factory=time.time)
+
+    def touch(self):
+        self.last_active = time.time()
+
+    def cart_total(self) -> int:
+        return sum(item["price"] * item.get("qty", 1) for item in self.cart)
+
+    def cart_as_tuples(self) -> list[tuple[str, int]]:
+        return [(item["name"], item["price"]) for item in self.cart]
+
+    def to_dict(self) -> dict:
+        return {
+            "session_id": self.session_id,
+            "caller_phone": self.caller_phone,
+            "caller_name": self.caller_name,
+            "language": self.language,
+            "state": self.state.value,
+            "active_flow": self.active_flow,
+            "sub_step": self.sub_step,
+            "pickup": self.pickup,
+            "destination": self.destination,
+            "ride_type": self.ride_type,
+            "booking_committed": self.booking_committed,
+            "restaurant": self.restaurant,
+            "cart": self.cart,
+            "delivery_address": self.delivery_address,
+            "paper_field_index": self.paper_field_index,
+            "silence_timeout_count": self.silence_timeout_count,
+            "dropped_at": self.dropped_at,
+            "created_at": self.created_at,
+            "last_active": self.last_active,
+        }

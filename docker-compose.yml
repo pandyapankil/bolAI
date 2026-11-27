@@ -1,0 +1,18 @@
+services:
+  bolai:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - bolai_data:/app/data
+    environment:
+      - BOLAI_DB_PATH=/app/data/bolai.db
+      # Optional voice/PSTN keys — app works fully without these
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
+    restart: unless-stopped
+
+volumes:
+  bolai_data:
