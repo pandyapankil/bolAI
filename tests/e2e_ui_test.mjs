@@ -21,31 +21,32 @@ const SCREENSHOT_DIR = path.resolve(__dirname, '../artifacts/e2e_screenshots')
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true })
 
 const isExplicitHeadless = process.argv.includes('--headless')
-const isHearAudio = process.argv.includes('--hear') || process.argv.includes('--audio') || process.argv.includes('--listen')
+const isFast = process.argv.includes('--fast')
 const isHeadful = !isExplicitHeadless && Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
-const slowMoMs = isHeadful ? 300 : 0
+const isHearAudio = !isFast && (isHeadful || process.argv.includes('--hear') || process.argv.includes('--audio') || process.argv.includes('--listen'))
+const slowMoMs = isHeadful && !isFast ? 700 : 0
 
 const nativeChromePath = '/home/user/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'
 const chromePath = fs.existsSync(nativeChromePath) ? nativeChromePath : '/usr/bin/chromium-browser'
 
 async function waitForAgentSpeech(page, label = '') {
   if (!isHearAudio) {
-    await page.waitForTimeout(600)
+    await page.waitForTimeout(500)
     return
   }
-  // If in audible mode, let the synthesis start and wait until agent finishes speaking
+  // Wait for TTS synthesis/playback indicator to appear, then finish the FULL sentence before continuing
   try {
-    await page.waitForSelector('text=Speaking…', { timeout: 3500 })
-    console.log(`   🔊 [Speaking] Listening to agent ${label}...`)
-    await page.waitForSelector('text=Speaking…', { state: 'detached', timeout: 15000 })
-    await page.waitForTimeout(300) // Brief natural pause
+    await page.waitForSelector('text=Speaking…', { timeout: 4000 })
+    console.log(`   🔊 [Speaking] Waiting for full audio: ${label}...`)
+    await page.waitForSelector('text=Speaking…', { state: 'detached', timeout: 25000 })
+    await page.waitForTimeout(900) // Natural pause after agent finishes speaking
   } catch {
-    await page.waitForTimeout(1000)
+    await page.waitForTimeout(1200)
   }
 }
 
 async function runE2ETests() {
-  console.log(`🚀 Starting BolAI E2E Test Suite (Headful: ${isHeadful}, Audible Speech: ${isHearAudio})...\n`)
+  console.log(`🚀 Starting BolAI E2E Test Suite (Headful: ${isHeadful}, Full Speech Wait: ${isHearAudio}, slowMo: ${slowMoMs}ms)...\n`)
   const browser = await chromium.launch({
     executablePath: chromePath,
     headless: !isHeadful,
@@ -56,8 +57,8 @@ async function runE2ETests() {
       '--autoplay-policy=no-user-gesture-required',
       '--enable-features=AudioServiceOutOfProcess',
       '--window-size=1440,920',
-      '--window-position=100,50',
-    ]
+      '--window-position=80,40',
+    ],
   })
   const context = await browser.newContext({
     viewport: { width: 1440, height: 860 },
@@ -72,159 +73,189 @@ async function runE2ETests() {
     results.push({ step, ok, detail })
   }
 
+  async function getConversationText(personaName) {
+    return page.innerText(`div:has-text("Conversation — ${personaName}")`)
+  }
+
   try {
     // 1. Initial Page Load
     await page.goto('http://localhost:3000', { waitUntil: 'networkidle' })
     const title = await page.title()
-    const titleOk = title.includes('BolAI')
-    logStep('PAGE_LOAD', titleOk, `Page title: "${title}"`)
+    logStep('PAGE_LOAD', title.includes('BolAI'), `Page title: "${title}"`)
 
-    // Verify key status banner
-    const bannerText = await page.textContent('body')
-    const hasStatus = bannerText.includes('Gemini') || bannerText.includes('Voice')
-    logStep('STATUS_BANNER', hasStatus, 'Banner rendered with voice configuration status')
+    const bodyText = await page.textContent('body')
+    logStep('STATUS_BANNER', bodyText.includes('Voice'), 'Banner rendered with voice mode status')
 
-    // Reset demo state for fresh test run
     await page.click('button:has-text("Reset Demo")')
-    await page.waitForTimeout(500)
+    await page.waitForTimeout(600)
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01_initial_state.png') })
     logStep('RESET_DEMO', true, 'Clean demo state confirmed')
 
-    // Enable QA Simulator drawer for automated quick-chip testing
+    // Enable QA Simulator drawer for automated quick-chip flow testing
     const qaBtn = page.locator('button:has-text("QA Simulator Off")')
     if (await qaBtn.isVisible()) {
       await qaBtn.click()
-      await page.waitForTimeout(200)
+      await page.waitForTimeout(400)
     }
 
+    // -----------------------------------------------------------------------
     // 2. Scenario 1: Ramesh Ride Booking Flow (Hindi)
+    // -----------------------------------------------------------------------
     console.log('\n--- Scenario 1: Ramesh Ride Booking Flow (Hindi) ---')
     await page.click('button:has-text("Ramesh")')
     await page.click('button:has-text("Start / Redial")')
-    await waitForAgentSpeech(page, 'Greeting')
+    await waitForAgentSpeech(page, 'Ramesh Greeting')
 
-    // Check greeting in chat
-    let chatText = await page.innerText('div:has-text("Conversation — Ramesh")')
-    const greetingOk = chatText.includes('Ramesh') || chatText.includes('Namaste')
-    logStep('RAMESH_START', greetingOk, 'Greeting delivered to Ramesh')
+    let chat = await getConversationText('Ramesh')
+    logStep('RAMESH_START', chat.includes('Namaste') && chat.includes('Ramesh'), 'Greeting delivered to Ramesh')
 
-    // Turn 1: Auto book karna hai
-    await page.click('button:has-text("Auto book karna hai")')
-    await waitForAgentSpeech(page, 'Ask Pickup')
-    logStep('RAMESH_INTENT', true, 'Intent submitted: "Auto book karna hai"')
+    await page.click('button:text-is("Auto book karna hai")')
+    await waitForAgentSpeech(page, 'Ramesh Ask Pickup')
+    chat = await getConversationText('Ramesh')
+    logStep('RAMESH_INTENT', chat.includes('sawaar') || chat.includes('kahan se'), 'Agent asked for pickup')
 
-    // Turn 2: Mandir (pickup)
     await page.click('button:text-is("Mandir")')
-    await waitForAgentSpeech(page, 'Ask Destination')
-    logStep('RAMESH_PICKUP', true, 'Pickup landmark provided: "Mandir"')
+    await waitForAgentSpeech(page, 'Ramesh Ask Destination')
+    chat = await getConversationText('Ramesh')
+    logStep('RAMESH_PICKUP', chat.includes('kahan jaana'), 'Agent asked for destination')
 
-    // Turn 3: Railway Station (drop)
     await page.click('button:text-is("Railway Station")')
-    await waitForAgentSpeech(page, 'Quote Vehicles')
-    logStep('RAMESH_DROP', true, 'Destination landmark provided: "Railway Station"')
+    await waitForAgentSpeech(page, 'Ramesh Quote Vehicles')
+    chat = await getConversationText('Ramesh')
+    logStep('RAMESH_DROP', chat.includes('Auto') && chat.includes('₹80'), 'Agent quoted Auto ₹80 and Car')
 
-    // Turn 4: Auto (vehicle selection)
     await page.click('button:text-is("Auto")')
-    await waitForAgentSpeech(page, 'Read-Back Confirmation')
-    logStep('RAMESH_VEHICLE', true, 'Vehicle quoted and selected: "Auto"')
+    await waitForAgentSpeech(page, 'Ramesh Read-Back Confirmation')
+    chat = await getConversationText('Ramesh')
+    logStep('RAMESH_VEHICLE', chat.includes('Sai Baba Mandir') && chat.includes('Book karun'), 'Agent read back booking details')
 
-    // Turn 5: Haan (confirmation)
     await page.click('button:text-is("Haan")')
-    await waitForAgentSpeech(page, 'Booking Confirmation & Receipt')
-    logStep('RAMESH_CONFIRM', true, 'Booking confirmed with "Haan"')
+    await waitForAgentSpeech(page, 'Ramesh Booking Confirmed')
+    chat = await getConversationText('Ramesh')
+    logStep('RAMESH_CONFIRM', chat.includes('Suresh') && chat.includes('H R'), 'Driver Suresh & spaced plate confirmed')
 
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02_ramesh_ride_booked.png') })
 
-    // Verify receipt panel & SMS simulator
     const receiptsText = await page.innerText('div:has-text("Receipts")')
-    const receiptOk = receiptsText.includes('ride') && (receiptsText.includes('HR26') || receiptsText.includes('Auto'))
-    logStep('RIDE_RECEIPT', receiptOk, 'Receipt panel contains ride booking receipt with vehicle and driver')
+    logStep('RIDE_RECEIPT', receiptsText.includes('ride') && receiptsText.includes('HR26'), 'Ride receipt recorded')
 
     const smsText = await page.innerText('div:has-text("SMS Simulator")')
-    const smsOk = smsText.includes('HR26') || smsText.includes('Auto') || smsText.includes('सवारी')
-    logStep('SMS_SIMULATOR', smsOk, 'SMS Simulator received localized SMS receipt')
+    logStep('SMS_SIMULATOR', smsText.includes('HR26') && smsText.includes('Sai Baba Mandir'), 'SMS Simulator received ride receipt')
 
     const dropBtn1 = page.locator('button:has-text("Drop Call")')
     if (await dropBtn1.isVisible()) {
       await dropBtn1.click()
-      await page.waitForTimeout(500)
+      await page.waitForTimeout(700)
     }
-    logStep('RAMESH_CALL_END', true, 'Ramesh completed call and line cleared')
+    logStep('RAMESH_CALL_END', true, 'Ramesh call ended')
 
-    // 3. Scenario 2: Lakshmi Tamil Food Flow
-    console.log('\n--- Scenario 2: Lakshmi Tamil Food Order Flow ---')
+    // -----------------------------------------------------------------------
+    // 3. Scenario 2: Lakshmi Mid-Call Hindi -> Tamil Switch & Food Order
+    // -----------------------------------------------------------------------
+    console.log('\n--- Scenario 2: Lakshmi Tamil Switch & Food Order Flow ---')
     await page.click('button:has-text("Lakshmi")')
     await page.click('button:has-text("Start / Redial")')
-    await waitForAgentSpeech(page, 'Tamil Greeting')
+    await waitForAgentSpeech(page, 'Lakshmi Greeting')
 
-    // Intent: வணக்கம்… khana order karna hai
-    await page.click('button:has-text("வணக்கம்… khana order karna hai")')
-    await waitForAgentSpeech(page, 'Tamil Food Ask Area')
-    logStep('LAKSHMI_INTENT', true, 'Tamil food intent started')
+    await page.click('button:text-is("வணக்கம்… khana order karna hai")')
+    await waitForAgentSpeech(page, 'Mixed Opener Hindi Ask Area')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_MIXED_HI', chat.includes('Delivery kahan'), 'Mixed opener kept Hindi reply')
 
-    // Delivery area: Mandir
+    await page.click('button:text-is("தமிழில் பேசுங்கள்")')
+    await waitForAgentSpeech(page, 'Lakshmi Tamil Switch')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_TAMIL_SWITCH', chat.includes('பகுதியில்') || chat.includes('உணவு'), 'Switched to Tamil mid-call at same step')
+
     await page.click('button:text-is("Mandir")')
     await waitForAgentSpeech(page, 'Tamil List Restaurants')
-    logStep('LAKSHMI_AREA', true, 'Delivery area selected: Mandir')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_AREA', chat.includes('Sharmaji Ka Dhaba'), 'Listed restaurants in Tamil')
 
-    // Restaurant: Sharmaji Ka Dhaba
-    await page.click('button:has-text("Sharmaji Ka Dhaba")')
-    await waitForAgentSpeech(page, 'Tamil Ask Items')
-    logStep('LAKSHMI_RESTAURANT', true, 'Restaurant chosen: Sharmaji Ka Dhaba')
+    await page.click('button:text-is("Sharmaji Ka Dhaba")')
+    await waitForAgentSpeech(page, 'Tamil Menu')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_RESTAURANT', chat.includes('thali'), 'Presented menu in Tamil')
 
-    // Item: 1 thali
-    await page.click('button:has-text("1 thali")')
+    await page.click('button:text-is("1 thali")')
     await waitForAgentSpeech(page, 'Tamil Cart Update')
-    logStep('LAKSHMI_ITEM', true, 'Item added: 1 thali')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_ITEM', chat.includes('120'), 'Added 1 thali (₹120) to cart')
 
-    // Done adding items: haan
     await page.click('button:text-is("haan")')
     await waitForAgentSpeech(page, 'Tamil Ask Delivery Address')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_ASK_ADDRESS', chat.includes('முகவரி'), 'Asked delivery address in Tamil')
 
-    // Delivery address: Sai Baba Mandir
     await page.click('button:text-is("Sai Baba Mandir")')
-    await waitForAgentSpeech(page, 'Tamil Read-Back Confirm Address')
+    await waitForAgentSpeech(page, 'Tamil Order Read-Back')
+    chat = await getConversationText('Lakshmi')
+    logStep('LAKSHMI_READBACK', chat.includes('30') && chat.includes('120'), 'Read back order total & 30 min ETA')
 
-    // Confirm address & order: ஆம்
     await page.click('button:text-is("ஆம்")')
-    await waitForAgentSpeech(page, 'Tamil Food Confirmation & Receipt')
+    await waitForAgentSpeech(page, 'Tamil Food Confirmation')
 
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03_lakshmi_food_ordered.png') })
     const updatedReceipts = await page.innerText('div:has-text("Receipts")')
-    const foodReceiptOk = updatedReceipts.includes('food') || updatedReceipts.includes('Sharmaji')
-    logStep('LAKSHMI_FOOD_ORDER', foodReceiptOk, 'Food order placed and recorded in Receipts panel')
+    logStep('LAKSHMI_FOOD_ORDER', updatedReceipts.includes('food') && updatedReceipts.includes('Sharmaji'), 'Tamil food order & receipt recorded')
 
     const dropBtn2 = page.locator('button:has-text("Drop Call")')
     if (await dropBtn2.isVisible()) {
       await dropBtn2.click()
-      await page.waitForTimeout(500)
+      await page.waitForTimeout(700)
     }
 
-    // 4. Scenario 3: Call Drop and 30-minute State Recovery
-    console.log('\n--- Scenario 3: Mid-Call Drop & Redial State Recovery ---')
+    // -----------------------------------------------------------------------
+    // 4. Scenario 3: Vishal Slot Correction, Call Drop & Resume
+    // -----------------------------------------------------------------------
+    console.log('\n--- Scenario 3: Vishal Slot Correction, Drop & Redial Resume ---')
     await page.click('button:has-text("Vishal")')
     await page.click('button:has-text("Start / Redial")')
     await waitForAgentSpeech(page, 'Vishal Greeting')
 
-    await page.click('button:has-text("Ride chahiye, ghar se")')
-    await waitForAgentSpeech(page, 'Vishal Ask Pickup')
+    await page.click('button:text-is("Ride chahiye, ghar se")')
+    await waitForAgentSpeech(page, 'Vishal Vague Pickup Landmark Ask')
+    chat = await getConversationText('Vishal')
+    logStep('VISHAL_VAGUE_PICKUP', chat.toLowerCase().includes('landmark'), 'Vague "ghar se" asked for landmark')
+
     await page.click('button:text-is("Mandir")')
     await waitForAgentSpeech(page, 'Vishal Ask Drop')
 
-    // Drop call mid-way
+    await page.click('button:text-is("Metro")')
+    await waitForAgentSpeech(page, 'Vishal Quote Metro')
+
+    await page.click('button:text-is("Metro nahi, Railway Station")')
+    await waitForAgentSpeech(page, 'Vishal Corrected Destination')
+    const statusText = await page.innerText('div:has-text("Live Call Status")')
+    logStep(
+      'VISHAL_SLOT_CORRECTION',
+      statusText.includes('Sai Baba Mandir') && statusText.includes('Railway Station'),
+      'Pickup preserved (Sai Baba Mandir), Drop corrected to Railway Station',
+    )
+
+    await page.click('button:text-is("Auto")')
+    await waitForAgentSpeech(page, 'Vishal Read-Back Before Drop')
+
+    // Drop call mid-booking before confirmation
     const dropBtn3 = page.locator('button:has-text("Drop Call")')
     if (await dropBtn3.isVisible()) {
       await dropBtn3.click()
-      await page.waitForTimeout(500)
+      await page.waitForTimeout(800)
     }
     logStep('CALL_DROP', true, 'Simulated mid-call drop during ride booking')
 
-    // Redial call
+    // Redial call -> must summarize & ask Continue karein?
     await page.click('button:has-text("Start / Redial")')
     await waitForAgentSpeech(page, 'Vishal Redial Resume Prompt')
-    const vishalChat = await page.innerText('body')
-    const resumeOk = (vishalChat.includes('Continue karein') || vishalChat.includes('resume_after_drop')) && vishalChat.toLowerCase().includes('mandir')
-    logStep('CALL_REDIAL_RESUME', resumeOk, 'Redial offered state recovery with saved pickup: Sai Baba Mandir')
+    chat = await getConversationText('Vishal')
+    const resumeOk = chat.includes('Continue karein') && chat.includes('Sai Baba Mandir') && chat.includes('Railway Station')
+    logStep('CALL_REDIAL_RESUME', resumeOk, 'Redial summarized Pickup & Drop and asked Continue karein?')
+
+    // First Haan must resume to read-back (Book karun?), NOT commit booking yet!
+    await page.click('button:text-is("Haan")')
+    await waitForAgentSpeech(page, 'Vishal Resumed Read-Back')
+    chat = await getConversationText('Vishal')
+    logStep('RESUME_NOT_AUTO_BOOKED', chat.includes('Book karun'), 'First Haan resumed to read-back without premature booking')
 
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '04_vishal_redial_resume.png') })
 
@@ -235,9 +266,9 @@ async function runE2ETests() {
     console.log(`Screenshots saved to: ${SCREENSHOT_DIR}`)
     console.log('=============================================\n')
 
-    if (isHeadful) {
-      console.log('👀 Pausing for 5 seconds so you can see the final state in the open browser window...')
-      await page.waitForTimeout(5000)
+    if (isHeadful && !isFast) {
+      console.log('👀 Keeping window open for 6 seconds...')
+      await page.waitForTimeout(6000)
     }
 
     return passed === results.length ? 0 : 1
