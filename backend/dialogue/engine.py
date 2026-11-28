@@ -374,8 +374,9 @@ class DialogueEngine:
                 self._session_slots(session),
                 lang,
             )
-            if T.OPENING not in summary:
-                return f"{T.OPENING} {summary}"
+            opening = T.OPENING_TA if lang == "ta" else T.OPENING_HI
+            if opening not in summary:
+                return f"{opening} {summary}"
             return summary
 
         if session.caller_name:

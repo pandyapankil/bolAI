@@ -10,23 +10,25 @@ from .formatter import digits_spaced, chars_spaced, format_amount, format_eta
 # Opening
 # ---------------------------------------------------------------------------
 
-OPENING = "Namaste! வணக்கம்!"
+OPENING_HI = "Namaste!"
+OPENING_TA = "வணக்கம்!"
+OPENING = OPENING_HI
 
 
 def greeting_known(name: str, lang: str) -> str:
     if lang == "ta":
-        return f"Namaste! வணக்கம்! {name} அவர்களே, நான் எப்படி உதவலாம்?"
+        return f"வணக்கம்! {name} அவர்களே, நான் எப்படி உதவலாம்?"
     if lang == "hinglish":
-        return f"Namaste! வணக்கம்! {name} bhai, kya help chahiye?"
-    return f"Namaste! வணக்கம்! {name} ji, kaise madad karun aapki?"
+        return f"Namaste! {name} bhai, kya help chahiye?"
+    return f"Namaste! {name} ji, kaise madad karun aapki?"
 
 
 def greeting_unknown(lang: str) -> str:
     if lang == "ta":
-        return "Namaste! வணக்கம்! உங்கள் பெயர் என்ன?"
+        return "வணக்கம்! உங்கள் பெயர் என்ன?"
     if lang == "hinglish":
-        return "Namaste! வணக்கம்! Aapka naam kya hai?"
-    return "Namaste! வணக்கம்! Aapka naam kya hai, ji?"
+        return "Namaste! Aapka naam kya hai?"
+    return "Namaste! Aapka naam kya hai, ji?"
 
 
 def ask_service(lang: str) -> str:
@@ -512,18 +514,18 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
         detail_line = f"\n{', '.join(details)}." if details else ""
         if lang == "ta":
             return (
-                f"Namaste! வணக்கம்! உங்கள் பழைய சவாரி கோரிக்கை உள்ளது."
+                f"வணக்கம்! உங்கள் பழைய சவாரி கோரிக்கை உள்ளது."
                 f"{detail_line}\n"
                 f"தொடரட்டுமா?"
             )
         if lang == "hinglish":
             return (
-                f"Namaste! வணக்கம்! Aapki pehli ride request mili."
+                f"Namaste! Aapki pehli ride request mili."
                 f"{detail_line}\n"
                 f"Continue karein?"
             )
         return (
-            f"Namaste! வணக்கம்! Aapki pehle wali request mili."
+            f"Namaste! Aapki pehle wali request mili."
             f"{detail_line}\n"
             f"Jaari rakhein?"
         )
@@ -531,24 +533,24 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
         restaurant = slots.get("restaurant")
         if lang == "ta":
             if restaurant:
-                return f"Namaste! வணக்கம்! உங்கள் {restaurant} ஆர்டர் உள்ளது. தொடரட்டுமா?"
-            return "Namaste! வணக்கம்! உங்கள் பழைய உணவு ஆர்டர் உள்ளது. தொடரட்டுமா?"
+                return f"வணக்கம்! உங்கள் {restaurant} ஆர்டர் உள்ளது. தொடரட்டுமா?"
+            return "வணக்கம்! உங்கள் பழைய உணவு ஆர்டர் உள்ளது. தொடரட்டுமா?"
         if lang == "hinglish":
             if restaurant:
-                return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Continue karein?"
-            return "Namaste! வணக்கம்! Aapka pehla food order tha. Continue karein?"
+                return f"Namaste! Aapka {restaurant} order tha. Continue karein?"
+            return "Namaste! Aapka pehla food order tha. Continue karein?"
         if restaurant:
-            return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Jaari rakhein?"
-        return "Namaste! வணக்கம்! Aapka pehla khane ka order tha. Jaari rakhein?"
+            return f"Namaste! Aapka {restaurant} order tha. Jaari rakhein?"
+        return "Namaste! Aapka pehla khane ka order tha. Jaari rakhein?"
     if flow == "paperwork_flow":
         if lang == "ta":
-            return "Namaste! வணக்கம்! ரேஷன் கார்டு படிவம் தொடரட்டுமா?"
+            return "வணக்கம்! ரேஷன் கார்டு படிவம் தொடரட்டுமா?"
         if lang == "hinglish":
-            return "Namaste! வணக்கம்! Ration card renewal continue karein?"
-        return "Namaste! வணக்கம்! Ration card renewal jaari rakhein?"
+            return "Namaste! Ration card renewal continue karein?"
+        return "Namaste! Ration card renewal jaari rakhein?"
     if lang == "ta":
-        return "Namaste! வணக்கம்! பழைய கோரிக்கை உள்ளது. தொடரட்டுமா?"
-    return "Namaste! வணக்கம்! Pehle wali request mili. Jaari rakhein?"
+        return "வணக்கம்! பழைய கோரிக்கை உள்ளது. தொடரட்டுமா?"
+    return "Namaste! Pehle wali request mili. Jaari rakhein?"
 
 
 def resume_declined(lang: str) -> str:

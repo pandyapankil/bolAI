@@ -75,9 +75,15 @@ def test_hindi_uses_aap():
 
 
 def test_all_greetings_have_namaste_vanakkam():
-    for lang in ("hi", "hinglish", "ta"):
-        assert "Namaste! வணக்கம்!" in T.greeting_known("Test", lang)
-        assert "Namaste! வணக்கம்!" in T.greeting_unknown(lang)
+    import re
+    ta_re = re.compile(r"[\u0B80-\u0BFF]")
+    for lang in ("hi", "hinglish"):
+        assert "Namaste!" in T.greeting_known("Test", lang)
+        assert not ta_re.search(T.greeting_known("Test", lang))
+        assert "Namaste!" in T.greeting_unknown(lang)
+        assert not ta_re.search(T.greeting_unknown(lang))
+    assert "வணக்கம்!" in T.greeting_known("Test", "ta") and "Namaste" not in T.greeting_known("Test", "ta")
+    assert "வணக்கம்!" in T.greeting_unknown("ta") and "Namaste" not in T.greeting_unknown("ta")
 
 
 def test_hindi_no_tum():
@@ -274,10 +280,15 @@ def test_food_confidence_recovery_ladder():
 
 
 def test_resume_summary_always_starts_with_opening():
+    import re
+    ta_re = re.compile(r"[\u0B80-\u0BFF]")
     for lang in ("hi", "hinglish", "ta"):
         for flow in ("ride_flow", "food_flow", "paperwork_flow"):
             msg = T.resume_summary(flow, "step", {"pickup": "Mandir", "destination": "Station", "restaurant": "Sharmaji Ka Dhaba"}, lang)
-            assert msg.startswith("Namaste! வணக்கம்!"), f"Missing opening in {flow}/{lang}: {msg!r}"
+            expected = "வணக்கம்!" if lang == "ta" else "Namaste!"
+            assert msg.startswith(expected), f"Missing opening in {flow}/{lang}: {msg!r}"
+            if lang != "ta":
+                assert not ta_re.search(msg), f"Unexpected Tamil in {lang} resume: {msg!r}"
 
 
 # ---------------------------------------------------------------------------

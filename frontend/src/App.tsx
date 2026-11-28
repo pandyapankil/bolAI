@@ -17,8 +17,8 @@ const style = {
   header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '8px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const, flexShrink: 0 },
   body: { },
   col: { },
-  panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 6, padding: 10, display: 'flex', flexDirection: 'column' as const },
-  panelTitle: { fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: C.muted, textTransform: 'uppercase' as const, marginBottom: 8 },
+  panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 0, padding: '8px 10px', display: 'flex', flexDirection: 'column' as const },
+  panelTitle: { fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: C.muted, textTransform: 'uppercase' as const, marginBottom: 6 },
   btn: (color?: string) => ({
     background: color || C.accent, color: '#fff', border: 'none', borderRadius: 6,
     padding: '6px 11px', cursor: 'pointer', fontSize: 12, fontWeight: 600,
@@ -1016,10 +1016,13 @@ export default function App() {
 
       {/* Body */}
       <div className="bolai-body">
-        {/* Left: Call Simulator + Live Mic */}
+        {/* Left: Call Controls + Full-Height Conversation */}
         <div className="bolai-col bolai-col-left">
           <div style={{ ...style.panel, flexShrink: 0 }}>
-            <div style={style.panelTitle}>Caller Persona</div>
+            <div style={{ ...style.panelTitle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Caller Persona</span>
+              {!selectedPersona.isNew && <span style={{ color: C.text, fontWeight: 600, fontSize: 11 }}>{selectedPersona.phone}</span>}
+            </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
               {PERSONAS.map(p => (
                 <button
@@ -1029,6 +1032,7 @@ export default function App() {
                     color: p.name === selectedPersona.name ? '#fff' : C.muted,
                     border: `1px solid ${p.color}`,
                     fontSize: 12,
+                    padding: '5px 9px',
                   }}
                   onClick={() => setSelectedPersona(p)}
                 >
@@ -1036,8 +1040,8 @@ export default function App() {
                 </button>
               ))}
             </div>
-            {selectedPersona.isNew ? (
-              <div style={{ marginTop: 8 }}>
+            {selectedPersona.isNew && (
+              <div style={{ marginTop: 6 }}>
                 <input
                   style={{ ...style.input, fontSize: 12, padding: '4px 8px' }}
                   value={customPhone}
@@ -1045,13 +1049,19 @@ export default function App() {
                   placeholder="Enter custom phone e.g. +919810099999"
                 />
               </div>
-            ) : (
-              <div style={{ marginTop: 8, fontSize: 11, color: C.muted }}>{selectedPersona.phone}</div>
             )}
           </div>
 
           <div style={{ ...style.panel, flexShrink: 0 }}>
-            <div style={style.panelTitle}>Call & Voice Controls</div>
+            <div style={{ ...style.panelTitle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' as const, gap: 6 }}>
+              <span>Call & Voice Controls</span>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                {silenceCount > 0 && <span style={style.tag(C.amber)}>Silence ×{silenceCount}</span>}
+                {showQaTools && interruptLatency !== null && (
+                  <span style={style.tag(C.accent)}>Client stop {interruptLatency}ms</span>
+                )}
+              </div>
+            </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
               {!callActive ? (
                 <button style={style.btn(C.green)} onClick={startCall}>📞 Start / Redial</button>
@@ -1071,7 +1081,7 @@ export default function App() {
             </div>
 
             {isListening && (
-              <div style={{ marginTop: 8 }}>
+              <div style={{ marginTop: 6 }}>
                 <div style={{ height: 5, borderRadius: 3, background: C.input, overflow: 'hidden', border: `1px solid ${C.border}` }}>
                   <div style={{
                     height: '100%',
@@ -1080,7 +1090,7 @@ export default function App() {
                     transition: 'width 60ms linear',
                   }} />
                 </div>
-                <div style={{ fontSize: 10, color: C.muted, marginTop: 4 }}>
+                <div style={{ fontSize: 10, color: C.muted, marginTop: 3 }}>
                   {vadSpeechDetected
                     ? 'Speech heard — stops & sends automatically after ~1.1s pause'
                     : 'Speak naturally — auto-detects speech & pause'}
@@ -1089,39 +1099,28 @@ export default function App() {
             )}
 
             {voiceError && (
-              <div style={{ marginTop: 6, fontSize: 11, color: C.red }}>{voiceError}</div>
+              <div style={{ marginTop: 5, fontSize: 11, color: C.red }}>{voiceError}</div>
             )}
             {interimText && (
-              <div style={{ marginTop: 6, fontSize: 11, color: '#93c5fd' }}>
+              <div style={{ marginTop: 5, fontSize: 11, color: '#93c5fd' }}>
                 Hearing: "{interimText}"
               </div>
             )}
 
             {callActive && showQaTools && (
-              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column' as const, gap: 6, paddingTop: 8, borderTop: `1px solid ${C.border}` }}>
-                <label style={{ fontSize: 11, color: C.muted }}>
-                  Simulated ASR Confidence: <strong style={{ color: confidence < 0.7 ? C.red : C.green }}>{confidence.toFixed(2)}</strong>
+              <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, paddingTop: 6, borderTop: `1px solid ${C.border}` }}>
+                <label style={{ fontSize: 11, color: C.muted, display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 165 }}>
+                  <span>Conf <strong style={{ color: confidence < 0.7 ? C.red : C.green }}>{confidence.toFixed(2)}</strong></span>
+                  <input type="range" min="0" max="1" step="0.05" value={confidence}
+                    onChange={e => setConfidence(parseFloat(e.target.value))}
+                    style={{ flex: 1 }} />
                 </label>
-                <input type="range" min="0" max="1" step="0.05" value={confidence}
-                  onChange={e => setConfidence(parseFloat(e.target.value))}
-                  style={{ width: '100%' }} />
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, cursor: 'pointer' }}>
                   <input type="checkbox" checked={isObscured} onChange={e => setIsObscured(e.target.checked)} />
-                  <span style={{ color: isObscured ? C.red : C.muted }}>
-                    🔇 Simulate Obscured Audio (conf=0.4)
-                  </span>
+                  <span style={{ color: isObscured ? C.red : C.muted }}>🔇 Obscured</span>
                 </label>
               </div>
             )}
-
-            <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' as const }}>
-              {silenceCount > 0 && <span style={style.tag(C.amber)}>Silence ×{silenceCount}</span>}
-              {showQaTools && interruptLatency !== null && (
-                <span style={style.tag(C.accent)}>
-                  Client stop {interruptLatency}ms
-                </span>
-              )}
-            </div>
           </div>
 
           {/* Chat transcript + Quick Sample Chips */}
@@ -1158,7 +1157,7 @@ export default function App() {
                     ))}
                   </div>
                 )}
-                <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                <div style={{ display: 'flex', gap: 6, marginTop: 6, flexShrink: 0 }}>
                   <input ref={inputRef} style={style.input} value={inputText}
                     onFocus={() => {
                       clearSilenceCountdown()
@@ -1178,12 +1177,12 @@ export default function App() {
           </div>
         </div>
 
-        {/* Centre: Live status + SMS Simulator */}
+        {/* Right Workspace: Live Status + SMS Simulator + Receipts/Drafts/Callbacks */}
         <div className="bolai-col">
           <div data-testid="live-status-panel" style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Live Call Status</div>
             {session ? (
-              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' as const, fontSize: 12 }}>
+              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' as const, fontSize: 12 }}>
                 <div><span style={{ color: C.muted }}>State: </span>{stateBadge(session.state)}</div>
                 <div><span style={{ color: C.muted }}>Lang: </span>{langBadge(session.language)}</div>
                 {showQaTools && <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{session.sub_step}</code></div>}
@@ -1202,79 +1201,79 @@ export default function App() {
             )}
           </div>
 
-          <div data-testid="sms-panel" style={{ ...style.panel, flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <div data-testid="sms-panel" style={{ ...style.panel, flex: '0.95 1 0', minHeight: 150, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
             <div className="bolai-sms-grid">
               {displaySmsCallers.map(p => {
                 const callerSms = smsByPhone[p.phone]
                 return (
                   <div key={p.phone} style={{ minHeight: 0, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 6, display: 'flex', justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' as const }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' as const }}>
                       <span>{p.name} ({p.lang})</span>
                       <span style={{ color: C.muted, fontSize: 10 }}>{p.phone}</span>
                     </div>
-                    <div style={{ flex: 1, overflowY: 'auto' as const }}>
+                    <div className="bolai-scroll">
                       {callerSms && callerSms.messages.length > 0 ? callerSms.messages.map((msg: any, i: number) => (
-                        <div key={i} style={{ background: C.card, borderRadius: 8, padding: 8, marginBottom: 6, fontSize: 11, whiteSpace: 'pre-wrap' as const, border: `1px solid ${C.border}` }}>
+                        <div key={i} style={{ background: C.card, borderRadius: 8, padding: 7, marginBottom: 5, fontSize: 11, whiteSpace: 'pre-wrap' as const, border: `1px solid ${C.border}` }}>
                           {msg.body}
-                          <div style={{ color: C.muted, fontSize: 9, marginTop: 4 }}>
+                          <div style={{ color: C.muted, fontSize: 9, marginTop: 3 }}>
                             {new Date(msg.created_at * 1000).toLocaleTimeString()}
                           </div>
                         </div>
-                      )) : <div style={{ color: C.muted, fontSize: 11, textAlign: 'center', marginTop: 30 }}>No messages yet</div>}
+                      )) : <div style={{ color: C.muted, fontSize: 11, textAlign: 'center', marginTop: 24 }}>No messages yet</div>}
                     </div>
                   </div>
                 )
               })}
             </div>
           </div>
-        </div>
 
-        {/* Right: Receipts, Drafts, Callbacks */}
-        <div className="bolai-col bolai-col-right">
-          <div data-testid="receipts-panel" style={{ ...style.panel, flex: '1 1 0', minHeight: 120, overflow: 'hidden' }}>
-            <div style={style.panelTitle}>🧾 Receipts ({receipts.length})</div>
-            <div className="bolai-scroll">
-              {receipts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No receipts yet</div>}
-              {receipts.map((r: any, i: number) => (
-                <div key={i} style={{ background: C.input, borderRadius: 8, padding: 8, marginBottom: 8, fontSize: 11, border: `1px solid ${C.border}` }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                    <span style={style.badge(r.flow_type === 'ride' ? C.accent : r.flow_type === 'food' ? C.green : C.amber)}>
-                      {r.flow_type}
-                    </span>
-                    <span style={{ color: C.muted, fontSize: 9 }}>{r.caller_name || r.caller_phone} · {r.language?.toUpperCase()}</span>
+          {/* Bottom Row: Receipts, Ration Card Drafts, Callback Records side-by-side */}
+          <div className="bolai-bottom-row">
+            <div data-testid="receipts-panel" style={{ ...style.panel, minHeight: 0, overflow: 'hidden' }}>
+              <div style={style.panelTitle}>🧾 Receipts ({receipts.length})</div>
+              <div className="bolai-scroll">
+                {receipts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No receipts yet</div>}
+                {receipts.map((r: any, i: number) => (
+                  <div key={i} style={{ background: C.input, borderRadius: 8, padding: 7, marginBottom: 6, fontSize: 11, border: `1px solid ${C.border}` }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                      <span style={style.badge(r.flow_type === 'ride' ? C.accent : r.flow_type === 'food' ? C.green : C.amber)}>
+                        {r.flow_type}
+                      </span>
+                      <span style={{ color: C.muted, fontSize: 9 }}>{r.caller_name || r.caller_phone} · {r.language?.toUpperCase()}</span>
+                    </div>
+                    <div style={{ whiteSpace: 'pre-wrap' as const, color: C.text, lineHeight: 1.45 }}>{r.receipt_text}</div>
                   </div>
-                  <div style={{ whiteSpace: 'pre-wrap' as const, color: C.text, lineHeight: 1.5 }}>{r.receipt_text}</div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div data-testid="drafts-panel" style={{ ...style.panel, flexShrink: 0, maxHeight: 155, overflow: 'hidden' }}>
-            <div style={style.panelTitle}>📄 Ration Card Drafts ({drafts.length})</div>
-            <div className="bolai-scroll">
-              {drafts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No drafts saved</div>}
-              {drafts.slice(0, 3).map((d: any, i: number) => (
-                <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
-                  <div style={{ fontWeight: 700 }}>{d.full_name}</div>
-                  <div style={{ color: C.muted }}>Ref: {d.reference} · {d.status}</div>
-                  <div style={{ color: C.muted, fontSize: 10 }}>Card: {d.ration_card_number} · Helpline: {d.helpline}</div>
-                </div>
-              ))}
+            <div data-testid="drafts-panel" style={{ ...style.panel, minHeight: 0, overflow: 'hidden' }}>
+              <div style={style.panelTitle}>📄 Ration Card Drafts ({drafts.length})</div>
+              <div className="bolai-scroll">
+                {drafts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No drafts saved</div>}
+                {drafts.slice(0, 5).map((d: any, i: number) => (
+                  <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
+                    <div style={{ fontWeight: 700 }}>{d.full_name}</div>
+                    <div style={{ color: C.muted }}>Ref: {d.reference} · {d.status}</div>
+                    <div style={{ color: C.muted, fontSize: 10 }}>Card: {d.ration_card_number} · Helpline: {d.helpline}</div>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
 
-          <div data-testid="callbacks-panel" style={{ ...style.panel, flexShrink: 0, maxHeight: 155, overflow: 'hidden' }}>
-            <div style={style.panelTitle}>📞 Callback Records ({callbacks.length})</div>
-            <div className="bolai-scroll">
-              {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}
-              {callbacks.slice(0, 5).map((cb: any, i: number) => (
-                <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
-                  <div style={{ color: C.amber, fontWeight: 700 }}>{cb.caller_name || cb.caller_phone}</div>
-                  <div style={{ color: C.muted }}>Step: {cb.pending_step} ({cb.reason})</div>
-                  <div style={{ color: C.muted, fontSize: 9 }}>Expires: {new Date(cb.expires_at * 1000).toLocaleTimeString()}</div>
-                </div>
-              ))}
+            <div data-testid="callbacks-panel" style={{ ...style.panel, minHeight: 0, overflow: 'hidden' }}>
+              <div style={style.panelTitle}>📞 Callback Records ({callbacks.length})</div>
+              <div className="bolai-scroll">
+                {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}
+                {callbacks.slice(0, 5).map((cb: any, i: number) => (
+                  <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
+                    <div style={{ color: C.amber, fontWeight: 700 }}>{cb.caller_name || cb.caller_phone}</div>
+                    <div style={{ color: C.muted }}>Step: {cb.pending_step} ({cb.reason})</div>
+                    <div style={{ color: C.muted, fontSize: 9 }}>Expires: {new Date(cb.expires_at * 1000).toLocaleTimeString()}</div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </div>

@@ -20,11 +20,11 @@
         background: #0f172a;
         color: #e2e8f0;
         font-family: 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
-        font-size: 14px;
+        font-size: 13px;
       }
       .bolai-body {
         display: grid;
-        grid-template-columns: minmax(320px, 390px) minmax(420px, 1.45fr) minmax(270px, 340px);
+        grid-template-columns: minmax(340px, 430px) 1fr;
         flex: 1;
         min-height: 0;
         overflow: hidden;
@@ -35,9 +35,10 @@
         min-height: 0;
         height: 100%;
         overflow: hidden;
+        padding: 4px;
+        gap: 6px;
       }
       .bolai-col-left { border-right: 1px solid #334155; }
-      .bolai-col-right { border-left: 1px solid #334155; }
       .bolai-scroll {
         flex: 1;
         min-height: 0;
@@ -45,17 +46,26 @@
       }
       .bolai-sms-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
         gap: 8px;
         flex: 1;
         min-height: 0;
         overflow-y: auto;
       }
+      .bolai-bottom-row {
+        display: grid;
+        grid-template-columns: 1.35fr 1fr 1fr;
+        gap: 6px;
+        flex: 1.05 1 0;
+        min-height: 160px;
+        overflow: hidden;
+      }
       @media (max-width: 960px) {
         html, body, #root { height: auto; }
         .bolai-root { height: auto; min-height: 100vh; overflow: visible; }
         .bolai-body { grid-template-columns: 1fr; overflow: visible; }
-        .bolai-col { height: auto; overflow: visible; border-left: none !important; border-right: none !important; }
+        .bolai-col { height: auto; overflow: visible; border-right: none !important; }
+        .bolai-bottom-row { grid-template-columns: 1fr; flex: none; overflow: visible; }
       }
     </style>
   </head>

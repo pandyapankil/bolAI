@@ -96,8 +96,8 @@ async function runE2ETests() {
         const el = document.querySelector(sel)
         if (!el) { issues.push(`missing:${sel}`); continue }
         const r = el.getBoundingClientRect()
-        if (r.top < -2 || r.bottom > vh + 2) {
-          issues.push(`${sel}(${Math.round(r.top)}..${Math.round(r.bottom)}/${vh})`)
+        if (r.top < -2 || r.bottom > vh + 2 || r.height < (sel.includes('live-status') ? 40 : 120)) {
+          issues.push(`${sel}(${Math.round(r.top)}..${Math.round(r.bottom)},h=${Math.round(r.height)}/${vh})`)
         }
       }
       return issues
@@ -136,7 +136,7 @@ async function runE2ETests() {
     await waitForAgentSpeech(page, 'Ramesh Greeting')
 
     let chat = await getConversationText()
-    logStep('RAMESH_START', chat.includes('Namaste') && chat.includes('Ramesh'), 'Greeting delivered to Ramesh')
+    logStep('RAMESH_START', chat.includes('Namaste') && chat.includes('Ramesh') && !/[\u0B80-\u0BFF]/.test(chat), 'Greeting delivered to Ramesh with zero Tamil words')
 
     await page.click('button:text-is("Auto book karna hai")')
     await waitForAgentSpeech(page, 'Ramesh Ask Pickup')
@@ -294,7 +294,7 @@ async function runE2ETests() {
     await page.click('button:has-text("Start / Redial")')
     await waitForAgentSpeech(page, 'Vishal Redial Resume Prompt')
     chat = await getConversationText()
-    const resumeOk = chat.includes('Continue karein') && chat.includes('Sai Baba Mandir') && chat.includes('Railway Station')
+    const resumeOk = chat.includes('Continue karein') && chat.includes('Sai Baba Mandir') && chat.includes('Railway Station') && !/[\u0B80-\u0BFF]/.test(chat)
     logStep('CALL_REDIAL_RESUME', resumeOk, 'Redial summarized Pickup & Drop and asked Continue karein?')
 
     // First Haan must resume to read-back (Book karun?), NOT commit booking yet!

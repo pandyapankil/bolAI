@@ -116,7 +116,7 @@ def test_call_2():
     engine = new_engine()
     session, greeting = start(engine, LAKSHMI_PHONE)
 
-    step(name, "opening_greeting", lambda: "Namaste" in greeting and "வணக்கம்" in greeting)
+    step(name, "opening_greeting", lambda: "வணக்கம்" in greeting and "Namaste" not in greeting)
     step(name, "greet_by_name", assert_contains, greeting, "Lakshmi", label="greeting name")
 
     # Mixed Hindi-Tamil opening -> Hindi reply asking delivery area
