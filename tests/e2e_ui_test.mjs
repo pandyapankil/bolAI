@@ -16,6 +16,9 @@ const isHearAudio = process.argv.includes('--hear') || process.argv.includes('--
 const isHeadful = !isExplicitHeadless && Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
 const slowMoMs = isHeadful ? 300 : 0
 
+const nativeChromePath = '/home/user/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'
+const chromePath = fs.existsSync(nativeChromePath) ? nativeChromePath : '/usr/bin/chromium-browser'
+
 async function waitForAgentSpeech(page, label = '') {
   if (!isHearAudio) {
     await page.waitForTimeout(600)
@@ -35,7 +38,7 @@ async function waitForAgentSpeech(page, label = '') {
 async function runE2ETests() {
   console.log(`🚀 Starting BolAI E2E Test Suite (Headful: ${isHeadful}, Audible Speech: ${isHearAudio})...\n`)
   const browser = await chromium.launch({
-    executablePath: '/usr/bin/chromium-browser',
+    executablePath: chromePath,
     headless: !isHeadful,
     slowMo: slowMoMs,
     args: [

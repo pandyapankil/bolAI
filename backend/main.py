@@ -20,7 +20,7 @@ from . import db
 from . import session_manager as sm
 from .dialogue.fixtures_loader import all_callers, normalize_phone
 from .voice.twilio_handler import router as twilio_router, send_twilio_sms
-from .voice.gemini_live import transcribe_audio_detailed, synthesize_speech_with_gemini
+from .voice.gemini_live import transcribe_audio_detailed, synthesize_speech_with_gemini, synthesize_speech_with_fallback
 
 # ---------------------------------------------------------------------------
 # App setup & Cloud Endpoint Limits
@@ -212,10 +212,11 @@ async def api_voice_speak(request: Request, req: SpeakRequest):
         raise HTTPException(status_code=400, detail="Text must not be empty")
     if len(req.text) > MAX_SPEAK_TEXT_CHARS:
         raise HTTPException(status_code=413, detail="Text exceeds 1000 character limit")
-    wav_bytes = await synthesize_speech_with_gemini(req.text, language_hint=req.language)
-    if not wav_bytes:
+    res = await synthesize_speech_with_fallback(req.text, language_hint=req.language)
+    if not res:
         raise HTTPException(status_code=502, detail="Gemini TTS failed")
-    return Response(content=wav_bytes, media_type="audio/wav")
+    audio_bytes, media_type = res
+    return Response(content=audio_bytes, media_type=media_type)
 
 
 class SessionRequest(BaseModel):

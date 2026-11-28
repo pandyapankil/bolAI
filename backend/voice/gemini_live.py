@@ -240,6 +240,52 @@ async def synthesize_speech_with_gemini(
     return await asyncio.to_thread(_call)
 
 
+async def synthesize_speech_edge_tts(text: str, language_hint: str = "hi") -> Optional[bytes]:
+    """
+    Fallback neural Indic TTS using edge-tts (zero-key, unlimited quota).
+    Produces natural Hindi (hi-IN-MadhurNeural) or Tamil (ta-IN-ValluvarNeural).
+    """
+    if not text or not text.strip():
+        return None
+    try:
+        import edge_tts
+        voice = "ta-IN-ValluvarNeural" if language_hint == "ta" else "hi-IN-MadhurNeural"
+        comm = edge_tts.Communicate(text.strip(), voice)
+        chunks = []
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                chunks.append(chunk["data"])
+        if chunks:
+            return b"".join(chunks)
+    except Exception as e:
+        logger.warning("edge-tts fallback synthesis failed: %s", e)
+    return None
+
+
+async def synthesize_speech_with_fallback(
+    text: str,
+    language_hint: str = "hi",
+) -> Optional[tuple[bytes, str]]:
+    """
+    Synthesize speech:
+    1. Try Gemini Cloud TTS if configured.
+    2. If Gemini fails, is quota-exhausted (HTTP 429), or missing, fall back to neural edge-tts.
+    Returns (audio_bytes, media_type).
+    """
+    try:
+        wav = await synthesize_speech_with_gemini(text, language_hint=language_hint)
+        if wav:
+            return wav, "audio/wav"
+    except Exception as e:
+        logger.warning("Gemini TTS error: %s", e)
+
+    mp3 = await synthesize_speech_edge_tts(text, language_hint=language_hint)
+    if mp3:
+        return mp3, "audio/mpeg"
+
+    return None
+
+
 class GeminiLiveBridge:
     def __init__(
         self,
