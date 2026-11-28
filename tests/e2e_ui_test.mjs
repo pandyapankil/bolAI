@@ -334,6 +334,42 @@ async function runE2ETests() {
     const finalSms = await page.innerText('[data-testid="sms-panel"]')
     logStep('VISHAL_SMS_SAVED', finalSms.includes('Vishal (Hinglish)') && finalSms.includes('HR26'), 'Vishal SMS card populated with booking details')
 
+    // -----------------------------------------------------------------------
+    // 5. Scenario 4: Multi-Slot Natural NLU & Adversarial Consent Gate
+    // -----------------------------------------------------------------------
+    console.log('\n--- Scenario 4: Multi-Slot NLU & Adversarial Consent Gate ---')
+    const dropBtn3b = page.locator('button:has-text("Drop Call")')
+    if (await dropBtn3b.isVisible()) {
+      await dropBtn3b.click()
+      await page.waitForTimeout(400)
+    }
+    await page.click('button:has-text("Ramesh")')
+    await page.click('button:has-text("Start / Redial")')
+    await waitForAgentSpeech(page, 'Scenario 4 Greeting')
+
+    await page.fill('input[placeholder*="Speak or type"]', 'Mandir se Railway Station auto book karo')
+    await page.click('button:has-text("Send")')
+    await waitForAgentSpeech(page, 'Scenario 4 Multi-Slot Read-Back')
+    const g1 = await page.innerText('[data-testid="live-status-panel"]')
+    const c4 = await getConversationText()
+    logStep(
+      'MULTI_SLOT_SINGLE_TURN',
+      g1.includes('Sai Baba Mandir') && g1.includes('Railway Station') && c4.includes('Book karun'),
+      'Single natural sentence filled Pickup, Drop & Auto directly to read-back',
+    )
+
+    await page.fill('input[placeholder*="Speak or type"]', 'Yes was my answer for pickup')
+    await page.click('button:has-text("Send")')
+    await waitForAgentSpeech(page, 'Scenario 4 Adversarial Consent Block')
+    const receiptsBefore = await page.innerText('[data-testid="receipts-panel"]')
+    const guardrailText = await page.innerText('[data-testid="guardrail-pill"]')
+    logStep(
+      'ADVERSARIAL_CONSENT_BLOCKED',
+      guardrailText.includes('Consent Gate Blocked') && receiptsBefore.toLowerCase().includes('receipts (3)'),
+      'Quoted "Yes was my answer for pickup" blocked with 0 extra receipts',
+    )
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05_guardrail_multi_slot.png') })
+
     // Summary
     console.log('\n=============================================')
     const passed = results.filter(r => r.ok).length

@@ -160,6 +160,7 @@ def api_sim_turn(req: TurnRequest):
         "sms": result.sms,
         "ration_draft": result.ration_draft,
         "call_ended": result.call_ended,
+        "guardrail": result.guardrail,
     }
 
 

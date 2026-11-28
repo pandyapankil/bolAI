@@ -572,3 +572,52 @@ def test_tamil_templates_have_clean_tamil_text():
     ):
         for bad in ("delivery", "confirm", "order", "book", "driver", "ration card", "helpline"):
             assert bad not in txt.lower(), f"English token {bad!r} leaked into Tamil UI text: {txt!r}"
+def test_multi_slot_route_and_food_single_turn():
+    engine = DialogueEngine()
+    # Ride: full route + vehicle in one natural Hindi/Hinglish sentence -> jumps to explicit confirmation read-back
+    s1 = engine.start_call("+919810000001").session
+    r1 = engine.process_turn(s1, "Mandir se Railway Station auto book karo")
+    assert s1.pickup == "Sai Baba Mandir"
+    assert s1.destination == "Railway Station"
+    assert s1.ride_type == "auto"
+    assert s1.sub_step == "confirm_booking"
+    assert not s1.booking_committed
+    assert r1.receipt is None
+    assert r1.guardrail and r1.guardrail["kind"] == "multi_slot_extracted"
+
+    # Destination-only pre-fill -> asks only for missing pickup, then quotes vehicles
+    s2 = engine.start_call("+919810000003").session
+    r2a = engine.process_turn(s2, "Railway Station jaana hai")
+    assert s2.destination == "Railway Station"
+    assert s2.sub_step == "ask_pickup"
+    r2b = engine.process_turn(s2, "Mandir")
+    assert s2.pickup == "Sai Baba Mandir"
+    assert s2.sub_step == "select_vehicle"
+
+    # Food: restaurant + quantity + item in one turn -> adds to cart without skipping address/order confirmation
+    s3 = engine.start_call("+919810000001").session
+    r3 = engine.process_turn(s3, "Sharmaji Ka Dhaba se 2 thali order karna hai")
+    assert s3.restaurant == "Sharmaji Ka Dhaba"
+    assert s3.cart_total() == 240
+    assert s3.sub_step == "add_items"
+    assert not s3.food_ordered
+    assert r3.guardrail and r3.guardrail["kind"] == "multi_slot_extracted"
+
+
+def test_guardrail_telemetry_on_consent_block_and_correction():
+    engine = DialogueEngine()
+    s = _setup_ride_at_confirm(engine)
+    r_block = engine.process_turn(s, "Yes was my answer for pickup")
+    assert r_block.guardrail and r_block.guardrail["kind"] == "consent_blocked"
+    assert s.sub_step == "confirm_booking"
+    assert not s.booking_committed and r_block.receipt is None
+
+    r_corr = engine.process_turn(s, "Pickup Mandir nahi, Metro")
+    assert r_corr.guardrail and r_corr.guardrail["kind"] == "slot_corrected"
+    assert s.pickup == "Rajiv Chowk Metro"
+    assert s.destination == "Railway Station"
+
+    # Explicit refusal cancels safely with consent_blocked guardrail and 0 receipts
+    r_cancel = engine.process_turn(s, "do not book, yes")
+    assert r_cancel.guardrail and r_cancel.guardrail["kind"] == "consent_blocked"
+    assert not s.booking_committed and r_cancel.receipt is None

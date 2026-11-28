@@ -376,3 +376,60 @@ def compute_confidence(text: str, is_obscured: bool = False) -> float:
     if len(t) <= 2:
         return 0.5
     return 0.9
+# ---------------------------------------------------------------------------
+# Multi-slot route & natural-language extraction
+# ---------------------------------------------------------------------------
+
+_ROUTE_SPLIT_RE = re.compile(
+    r"\s+(?:se|से|to|tak|तक|->|→|-|இல்\s+இருந்து|இருந்து)\s+",
+    re.IGNORECASE | re.UNICODE,
+)
+
+_DEST_ONLY_MARKERS = (
+    "jaana", "jana", "jaunga", "jaungi", "pahunchna", "drop",
+    "destination", "जाना", "जाऊंगा", "जाऊंगी", "पहुंचना", "போக", "செல்ல",
+)
+
+_PICKUP_ONLY_MARKERS = (
+    "pickup", "pick up", "from", "sawaar", "uthao", "uthana",
+    "पिकअप", "सवार", "புறப்படும்", "ஏற",
+)
+
+
+def extract_route_landmarks(text: str, resolve_landmark_fn) -> tuple[str | None, str | None]:
+    """
+    Extract (pickup_name, destination_name) from natural single-turn route utterances:
+    - "Mandir se Railway Station auto book karo" -> ("Sai Baba Mandir", "Railway Station")
+    - "from Mandir to Metro" -> ("Sai Baba Mandir", "Rajiv Chowk Metro")
+    - "Station jaana hai" -> (None, "Railway Station")
+    Returns (None, None) on correction utterances so targeted correction handles them cleanly.
+    """
+    if not text or not text.strip():
+        return None, None
+    norm = normalize_indic(text).strip()
+    _, replacement = extract_correction_parts(norm)
+    if replacement:
+        return None, None
+
+    cleaned = re.sub(r"^\s*from\s+", "", norm, flags=re.IGNORECASE).strip()
+    parts = [p.strip(" ,.;:!?") for p in _ROUTE_SPLIT_RE.split(cleaned) if p.strip(" ,.;:!?")]
+    if len(parts) >= 2:
+        # Handle 3+ splits by trying consecutive pairs for two distinct landmarks
+        for idx in range(len(parts) - 1):
+            left = " ".join(parts[: idx + 1])
+            right = " ".join(parts[idx + 1 :])
+            lm_left = resolve_landmark_fn(left)
+            lm_right = resolve_landmark_fn(right)
+            if lm_left and lm_right and lm_left.name != lm_right.name:
+                return lm_left.name, lm_right.name
+
+    lm_single = resolve_landmark_fn(norm)
+    if lm_single:
+        low = norm.lower()
+        has_dest_cue = any(m in low for m in _DEST_ONLY_MARKERS)
+        has_pickup_cue = any(m in low for m in _PICKUP_ONLY_MARKERS) or low.endswith(" se") or " se " in low
+        if has_dest_cue and not has_pickup_cue:
+            return None, lm_single.name
+        if has_pickup_cue and not has_dest_cue:
+            return lm_single.name, None
+    return None, None

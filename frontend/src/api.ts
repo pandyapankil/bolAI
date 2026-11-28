@@ -30,6 +30,12 @@ export interface SessionState {
   silence_timeout_count: number
 }
 
+export interface GuardrailEvent {
+  kind: string
+  label: string
+  detail: string
+}
+
 export interface TurnResponse {
   reply: string
   session: SessionState
@@ -37,6 +43,7 @@ export interface TurnResponse {
   sms: string | null
   ration_draft: any | null
   call_ended: boolean
+  guardrail?: GuardrailEvent | null
 }
 
 export const api = {

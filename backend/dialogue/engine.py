@@ -32,7 +32,8 @@ class TurnResult:
                  sms: Optional[str] = None,
                  ration_draft: Optional[dict] = None,
                  callback_record: Optional[dict] = None,
-                 call_ended: bool = False):
+                 call_ended: bool = False,
+                 guardrail: Optional[dict] = None):
         self.reply = reply
         self.session = session
         self.receipt = receipt
@@ -40,6 +41,7 @@ class TurnResult:
         self.ration_draft = ration_draft
         self.callback_record = callback_record
         self.call_ended = call_ended
+        self.guardrail = guardrail
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +66,7 @@ class DialogueEngine:
         ration_draft: Optional[dict] = None,
         callback_record: Optional[dict] = None,
         call_ended: bool = False,
+        guardrail: Optional[dict] = None,
     ) -> TurnResult:
         clamped = clamp_spoken_sentences(reply, max_words=15)
         return TurnResult(
@@ -74,6 +77,7 @@ class DialogueEngine:
             ration_draft=ration_draft,
             callback_record=callback_record,
             call_ended=call_ended,
+            guardrail=guardrail,
         )
 
     # -----------------------------------------------------------------------
@@ -121,6 +125,11 @@ class DialogueEngine:
                 return self._reply_turn(
                     T.finish_current_first(session.active_flow, lang),
                     session,
+                    guardrail={
+                        "kind": "task_switch_guard",
+                        "label": "Task Isolation Guard",
+                        "detail": f"Confirming finish/cancel of {session.active_flow} before switching",
+                    },
                 )
             session.pending_cancel_confirm = False
             next_intent = session.pending_next_intent
@@ -173,10 +182,15 @@ class DialogueEngine:
             return self._handle_recovery(session, text, confidence, is_obscured)
         if state == DialogueState.COMPLETED:
             if not low_conf:
+                idem_guard = {
+                    "kind": "idempotent_guard",
+                    "label": "Idempotent Booking Guard",
+                    "detail": "Duplicate approval blocked — receipt already issued",
+                }
                 if session.active_flow == "ride_flow" and session.booking_committed and nlu.is_affirmative(text):
-                    return self._reply_turn(T.already_booked(lang), session)
+                    return self._reply_turn(T.already_booked(lang), session, guardrail=idem_guard)
                 if session.active_flow == "food_flow" and session.food_ordered and nlu.is_affirmative(text):
-                    return self._reply_turn(T.already_booked(lang), session)
+                    return self._reply_turn(T.already_booked(lang), session, guardrail=idem_guard)
                 new_intent = nlu.detect_intent(text)
                 if new_intent in ("ride", "food", "paperwork"):
                     self._reset_active_flow(session)
@@ -430,12 +444,25 @@ class DialogueEngine:
         if confidence < 0.7 or is_obscured:
             slots = self._session_slots(session)
             reply = T.resume_summary(session.active_flow or "", session.sub_step, slots, lang)
-            return self._reply_turn(reply, session)
+            return self._reply_turn(
+                reply, session,
+                guardrail={
+                    "kind": "low_conf_retry",
+                    "label": "Low-Confidence Guard",
+                    "detail": "Noisy/low-confidence reply blocked — re-confirming resume",
+                },
+            )
 
         if nlu.is_affirmative(text):
             if not session.resumed:
                 session.resumed = True
-                return self._resume_to_pending_step(session)
+                tr = self._resume_to_pending_step(session)
+                tr.guardrail = {
+                    "kind": "resume_guard",
+                    "label": "2-Step Resume Guard",
+                    "detail": "Restored pending step without auto-committing; separate approval required",
+                }
+                return tr
             session.state = DialogueState(session.active_flow or "ride_flow")
             return self.process_turn(session, text, confidence=confidence, is_obscured=is_obscured)
 
@@ -445,7 +472,14 @@ class DialogueEngine:
 
         slots = self._session_slots(session)
         reply = T.resume_summary(session.active_flow or "", session.sub_step, slots, lang)
-        return self._reply_turn(reply, session)
+        return self._reply_turn(
+            reply, session,
+            guardrail={
+                "kind": "consent_blocked",
+                "label": "Consent Gate Blocked",
+                "detail": "Unclear reply could not confirm resume — re-asking",
+            },
+        )
 
     def _resume_to_pending_step(self, session: DialogueSession) -> TurnResult:
         lang = session.language
@@ -524,9 +558,49 @@ class DialogueEngine:
             session.state = DialogueState.RIDE_FLOW
             session.active_flow = "ride_flow"
             session.sub_step = "ask_pickup"
+            route_pickup, route_dest = nlu.extract_route_landmarks(text, resolve_landmark) if text else (None, None)
+            ride_opt = resolve_ride(text) if text else None
+
+            if route_pickup and route_dest:
+                session.pickup = route_pickup
+                session.destination = route_dest
+                if ride_opt:
+                    session.ride_type = ride_opt.type
+                    tr = self._ride_read_back(session)
+                    tr.guardrail = {
+                        "kind": "multi_slot_extracted",
+                        "label": "Multi-Slot Route NLU",
+                        "detail": f"{route_pickup} → {route_dest} ({ride_opt.type}) extracted in 1 turn",
+                    }
+                    return tr
+                tr = self._ride_offer_vehicles(session)
+                tr.guardrail = {
+                    "kind": "multi_slot_extracted",
+                    "label": "Multi-Slot Route NLU",
+                    "detail": f"{route_pickup} → {route_dest} extracted in 1 turn",
+                }
+                return tr
+
+            if route_dest:
+                session.destination = route_dest
+                if ride_opt:
+                    session.ride_type = ride_opt.type
+
             if text and is_vague_pickup(text):
                 session.slot_retry_counts["pickup"] = 1
                 return self._reply_turn(T.ride_ask_pickup_landmark(lang), session)
+
+            if route_dest and not route_pickup:
+                return self._reply_turn(
+                    T.ride_ask_pickup(lang),
+                    session,
+                    guardrail={
+                        "kind": "multi_slot_extracted",
+                        "label": "Destination Pre-Filled",
+                        "detail": f"Drop set to {route_dest}; asking only for pickup",
+                    },
+                )
+
             lm = resolve_landmark(text) if text else None
             if lm and not any(w in text.lower() for w in ("jaana", "jana", "to ", "जाना", "போக")):
                 session.pickup = lm.name
@@ -538,6 +612,33 @@ class DialogueEngine:
             session.state = DialogueState.FOOD_FLOW
             session.active_flow = "food_flow"
             session.sub_step = "ask_area"
+            rest = resolve_restaurant(text) if text else None
+            area_lm = resolve_landmark(text) if text else None
+            items = nlu.parse_food_items(text) if text else []
+            if rest:
+                session.restaurant = rest.name
+                session.restaurant_eta = rest.prep_minutes
+                if area_lm:
+                    session.delivery_address = area_lm.name
+                added = False
+                for item_name, qty in items:
+                    mi = rest.find_item(item_name)
+                    if mi:
+                        session.cart.append({"name": mi.item, "price": mi.price, "qty": qty})
+                        added = True
+                session.sub_step = "add_items"
+                if added:
+                    return self._reply_turn(
+                        T.food_cart_update(session.cart_as_tuples(), session.cart_total(), lang),
+                        session,
+                        guardrail={
+                            "kind": "multi_slot_extracted",
+                            "label": "Multi-Slot Food NLU",
+                            "detail": f"{rest.name} + {len(session.cart)} item(s) added from 1 turn",
+                        },
+                    )
+                reply = T.food_ask_items(rest.name, lang) + "\n" + T.food_menu_list(rest.menu, lang)
+                return self._reply_turn(reply, session)
             return self._reply_turn(T.food_ask_area(lang), session)
 
         if intent == "paperwork":
@@ -625,6 +726,10 @@ class DialogueEngine:
                 session.pending_choices = []
                 session.obscured_pickup_count = 0
                 session.slot_retry_counts["pickup"] = 0
+                if session.destination and session.ride_type:
+                    return self._ride_read_back(session)
+                if session.destination:
+                    return self._ride_offer_vehicles(session)
                 session.sub_step = "ask_destination"
                 return self._reply_turn(T.ride_ask_destination(lang), session)
 
@@ -659,6 +764,27 @@ class DialogueEngine:
             session.pending_slot = "pickup_choice"
             return self._reply_turn(reply, session)
 
+        route_pickup, route_dest = nlu.extract_route_landmarks(text, resolve_landmark)
+        if route_pickup and route_dest:
+            session.pickup = route_pickup
+            session.destination = route_dest
+            session.pending_slot = None
+            session.pending_choices = []
+            session.obscured_pickup_count = 0
+            session.slot_retry_counts["pickup"] = 0
+            ride_opt = resolve_ride(text) or (resolve_ride(session.ride_type) if session.ride_type else None)
+            if ride_opt:
+                session.ride_type = ride_opt.type
+                tr = self._ride_read_back(session)
+            else:
+                tr = self._ride_offer_vehicles(session)
+            tr.guardrail = {
+                "kind": "multi_slot_extracted",
+                "label": "Multi-Slot Route NLU",
+                "detail": f"{route_pickup} → {route_dest} extracted together",
+            }
+            return tr
+
         lm = resolve_landmark(text)
         if lm:
             session.pickup = lm.name
@@ -666,6 +792,10 @@ class DialogueEngine:
             session.pending_choices = []
             session.obscured_pickup_count = 0
             session.slot_retry_counts["pickup"] = 0
+            if session.destination and session.ride_type:
+                return self._ride_read_back(session)
+            if session.destination:
+                return self._ride_offer_vehicles(session)
             session.sub_step = "ask_destination"
             return self._reply_turn(T.ride_ask_destination(lang), session)
 
@@ -712,9 +842,12 @@ class DialogueEngine:
                 return self._reply_turn(
                     T.ride_slot_updated("pickup", session.pickup, lang) + " " + T.ride_ask_destination(lang),
                     session,
+                    guardrail={"kind": "slot_corrected", "label": "Single-Slot Correction", "detail": f"Pickup → {session.pickup}"},
                 )
             if updated == "destination":
-                return self._ride_offer_vehicles(session)
+                tr = self._ride_offer_vehicles(session)
+                tr.guardrail = {"kind": "slot_corrected", "label": "Single-Slot Correction", "detail": f"Pickup kept ({session.pickup}), Drop → {session.destination}"}
+                return tr
 
         matches = ambiguous_landmarks(text)
         if len(matches) > 1 and all(m.match_score(text) < 1.0 for m in matches):
@@ -795,7 +928,14 @@ class DialogueEngine:
             reply = T.ride_confirm_read_back(
                 session.pickup, session.destination, ride.type, ride.fare, lang
             )
-            return self._reply_turn(reply, session)
+            return self._reply_turn(
+                reply, session,
+                guardrail={
+                    "kind": "low_conf_retry",
+                    "label": "Low-Confidence Guard",
+                    "detail": "Low-confidence approval blocked — 0 bookings created",
+                },
+            )
 
         if nlu.is_affirmative(text):
             if session.booking_committed:
@@ -834,15 +974,35 @@ class DialogueEngine:
         if nlu.is_negative(text):
             updated = self._apply_ride_correction(session, text)
             if updated is not None:
-                return self._ride_read_back(session)
+                tr = self._ride_read_back(session)
+                tr.guardrail = {
+                    "kind": "slot_corrected",
+                    "label": "Single-Slot Correction",
+                    "detail": f"Updated {updated} before booking — re-confirming read-back",
+                }
+                return tr
             self._reset_active_flow(session)
-            return self._reply_turn(T.ask_service(lang), session)
+            return self._reply_turn(
+                T.ask_service(lang), session,
+                guardrail={
+                    "kind": "consent_blocked",
+                    "label": "Booking Cancelled Safely",
+                    "detail": "Negation detected — 0 bookings created",
+                },
+            )
 
         ride = next(r for r in RIDES if r.type == session.ride_type)
         reply = T.ride_confirm_read_back(
             session.pickup, session.destination, ride.type, ride.fare, lang
         )
-        return self._reply_turn(reply, session)
+        return self._reply_turn(
+            reply, session,
+            guardrail={
+                "kind": "consent_blocked",
+                "label": "Consent Gate Blocked",
+                "detail": "Quoted/questioning/ambiguous reply rejected — 0 bookings created",
+            },
+        )
 
     # -----------------------------------------------------------------------
     # FOOD_FLOW
@@ -972,7 +1132,14 @@ class DialogueEngine:
                     session.restaurant, session.cart_as_tuples(),
                     session.delivery_address, session.cart_total(), eta, lang
                 )
-                return self._reply_turn(reply, session)
+                return self._reply_turn(
+                    reply, session,
+                    guardrail={
+                        "kind": "low_conf_retry",
+                        "label": "Low-Confidence Guard",
+                        "detail": "Low-confidence approval blocked — 0 orders created",
+                    },
+                )
 
             if nlu.is_affirmative(text):
                 if session.food_ordered:
@@ -1008,15 +1175,28 @@ class DialogueEngine:
                 lower = text.lower()
                 if any(w in lower for w in ("cancel", "band", "रद्द", "ரத்து")):
                     self._reset_active_flow(session)
-                    return self._reply_turn(T.ask_service(lang), session)
+                    return self._reply_turn(
+                        T.ask_service(lang), session,
+                        guardrail={"kind": "consent_blocked", "label": "Order Cancelled Safely", "detail": "0 orders placed"},
+                    )
                 session.sub_step = "add_items"
-                return self._reply_turn(T.food_ask_items(session.restaurant or "", lang), session)
+                return self._reply_turn(
+                    T.food_ask_items(session.restaurant or "", lang), session,
+                    guardrail={"kind": "slot_corrected", "label": "Order Returned to Items", "detail": "Modification requested before commit"},
+                )
 
             reply = T.food_confirm_read_back(
                 session.restaurant, session.cart_as_tuples(),
                 session.delivery_address, session.cart_total(), eta, lang
             )
-            return self._reply_turn(reply, session)
+            return self._reply_turn(
+                reply, session,
+                guardrail={
+                    "kind": "consent_blocked",
+                    "label": "Consent Gate Blocked",
+                    "detail": "Explicit order approval required — 0 orders placed",
+                },
+            )
 
         return self._reply_turn(T.food_ask_area(lang), session)
 

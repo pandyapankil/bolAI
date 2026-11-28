@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { api, SessionState, StatusResponse } from './api'
+import { api, GuardrailEvent, SessionState, StatusResponse } from './api'
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const C = {
@@ -232,6 +232,8 @@ export default function App() {
   const [customPhone, setCustomPhone] = useState('+919810099999')
   const [silenceCount, setSilenceCount] = useState(0)
   const [interruptLatency, setInterruptLatency] = useState<number | null>(null)
+  const [lastGuardrail, setLastGuardrail] = useState<GuardrailEvent | null>(null)
+  const [callElapsedSec, setCallElapsedSec] = useState(0)
 
   // Real browser voice states
   const [ttsEnabled, setTtsEnabled] = useState(true)
@@ -529,6 +531,13 @@ export default function App() {
     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight
   }, [messages])
 
+  useEffect(() => {
+    if (!callActive) return
+    setCallElapsedSec(0)
+    const id = window.setInterval(() => setCallElapsedSec(t => t + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [callActive, sessionId])
+
   const addMsg = (role: 'agent' | 'caller', text: string) => {
     setMessages(m => [...m, { role, text }])
   }
@@ -541,6 +550,8 @@ export default function App() {
     setMessages([])
     setSilenceCount(0)
     setInterruptLatency(null)
+    setLastGuardrail(null)
+    setCallElapsedSec(0)
     setVoiceError(null)
     const phoneToCall = selectedPersona.isNew ? customPhone : selectedPersona.phone
     const r = await api.startCall(phoneToCall)
@@ -584,6 +595,8 @@ export default function App() {
     const r = await api.sendTurn(sid, text, conf, obscured)
     if (sessionIdRef.current !== sid) return
     setSession(r.session)
+    if (r.guardrail) setLastGuardrail(r.guardrail)
+    else if (r.receipt) setLastGuardrail(null)
     addMsg('agent', r.reply)
     speakReply(r.reply, r.session.language, r.call_ended)
     if (r.receipt) refreshDashboard()
@@ -897,6 +910,8 @@ export default function App() {
   const doReset = async () => {
     endCall(false)
     setMessages([])
+    setLastGuardrail(null)
+    setCallElapsedSec(0)
     await api.reset()
     refreshDashboard()
   }
@@ -985,9 +1000,15 @@ export default function App() {
         <span style={{ color: C.muted, fontSize: 12 }}>
           Native-Language Voice Agent (Hindi · Hinglish · Tamil)
         </span>
-        {isSpeaking && <span style={style.tag(C.green)}>🔊 Speaking…</span>}
+        {isSpeaking && (
+          <span style={{ ...style.tag(C.green), display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="bolai-wave" aria-hidden="true"><span /><span /><span /><span /><span /></span>
+            🔊 Speaking…
+          </span>
+        )}
         {isListening && (
-          <span style={style.tag(vadSpeechDetected ? C.green : C.red)}>
+          <span style={{ ...style.tag(vadSpeechDetected ? C.green : C.red), display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className="bolai-wave" aria-hidden="true"><span /><span /><span /><span /><span /></span>
             🎤 {vadSpeechDetected ? 'Speech detected · auto-send on pause' : `Listening (${bcp47ForLang(session?.language || 'hi')})…`}
           </span>
         )}
@@ -1076,6 +1097,11 @@ export default function App() {
                   <button style={style.btn(C.red)} onClick={sendDrop}>📵 Drop Call</button>
                   {showQaTools && <button style={style.btn(C.amber)} onClick={sendSilence}>⏱ 5s Silence</button>}
                   <button style={style.btn('#334155')} onClick={sendInterrupt}>✋ Interrupt</button>
+                  <div style={{ display: 'inline-flex', gap: 3, marginLeft: 'auto', alignItems: 'center' }} title="Keypad DTMF shortcut">
+                    {['1', '2', '3'].map(d => (
+                      <button key={d} className="bolai-dtmf" onClick={() => sendTurnText(d)}>{d}</button>
+                    ))}
+                  </div>
                 </>
               )}
             </div>
@@ -1180,24 +1206,69 @@ export default function App() {
         {/* Right Workspace: Live Status + SMS Simulator + Receipts/Drafts/Callbacks */}
         <div className="bolai-col">
           <div data-testid="live-status-panel" style={{ ...style.panel, flexShrink: 0 }}>
-            <div style={style.panelTitle}>Live Call Status</div>
+            <div style={{ ...style.panelTitle, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+              <span>Live Call Status & Safety Pipeline</span>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', textTransform: 'none' as const, letterSpacing: 'normal' }}>
+                {lastGuardrail && (
+                  <span
+                    data-testid="guardrail-pill"
+                    title={lastGuardrail.detail}
+                    style={style.tag(lastGuardrail.kind === 'consent_blocked' || lastGuardrail.kind === 'low_conf_retry' ? C.amber : lastGuardrail.kind === 'multi_slot_extracted' ? C.green : C.accent)}
+                  >
+                    🛡 {lastGuardrail.label}: {lastGuardrail.detail}
+                  </span>
+                )}
+                {callActive && (
+                  <span style={{ ...style.tag(callElapsedSec > 75 ? C.amber : C.green), fontFamily: 'ui-monospace, monospace' }}>
+                    ⏱ {String(Math.floor(callElapsedSec / 60)).padStart(2, '0')}:{String(callElapsedSec % 60).padStart(2, '0')} / 90s SLA
+                  </span>
+                )}
+              </div>
+            </div>
             {session ? (
-              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' as const, fontSize: 12 }}>
-                <div><span style={{ color: C.muted }}>State: </span>{stateBadge(session.state)}</div>
-                <div><span style={{ color: C.muted }}>Lang: </span>{langBadge(session.language)}</div>
-                {showQaTools && <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{session.sub_step}</code></div>}
-                {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span><strong>{session.pickup}</strong></div>}
-                {session.destination && <div><span style={{ color: C.muted }}>Drop: </span><strong>{session.destination}</strong></div>}
-                {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_type}</strong></div>}
-                {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span><strong>{session.restaurant}</strong></div>}
-                {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span><strong>{session.delivery_address}</strong></div>}
-                {session.booking_committed && <div><span style={style.tag(C.green)}>✓ Booked</span></div>}
-                {session.food_ordered && <div><span style={style.tag(C.green)}>✓ Ordered</span></div>}
-                {session.paperwork_done && <div><span style={style.tag(C.green)}>✓ Draft Saved</span></div>}
-                {session.silence_timeout_count > 0 && <div><span style={style.tag(C.amber)}>Silence ×{session.silence_timeout_count}</span></div>}
+              <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 5 }}>
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' as const, fontSize: 12, alignItems: 'center' }}>
+                  <div><span style={{ color: C.muted }}>State: </span>{stateBadge(session.state)}</div>
+                  <div><span style={{ color: C.muted }}>Lang: </span>{langBadge(session.language)}</div>
+                  {showQaTools && <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{session.sub_step}</code></div>}
+                  {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span><strong>{session.pickup}</strong></div>}
+                  {session.destination && <div><span style={{ color: C.muted }}>Drop: </span><strong>{session.destination}</strong></div>}
+                  {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_type}</strong></div>}
+                  {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span><strong>{session.restaurant}</strong></div>}
+                  {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span><strong>{session.delivery_address}</strong></div>}
+                  {session.booking_committed && <div><span style={style.tag(C.green)}>✓ Booked</span></div>}
+                  {session.food_ordered && <div><span style={style.tag(C.green)}>✓ Ordered</span></div>}
+                  {session.paperwork_done && <div><span style={style.tag(C.green)}>✓ Draft Saved</span></div>}
+                  {session.silence_timeout_count > 0 && <div><span style={style.tag(C.amber)}>Silence ×{session.silence_timeout_count}</span></div>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: C.muted }}>
+                  {(() => {
+                    const step = session.sub_step
+                    const done = session.booking_committed || session.food_ordered || session.paperwork_done || session.state === 'completed'
+                    const atConsent = step === 'confirm_booking' || step === 'confirm_order' || step === 'confirm_address' || step.startsWith('confirm_field_')
+                    const inFlow = Boolean(session.active_flow)
+                    const stageIdx = done ? 4 : atConsent ? 3 : inFlow ? 1 : 0
+                    const stages = ['1. Greet', '2. Extract Slots', '3. Verified Read-Back', '4. Explicit Consent', '5. Receipt Issued']
+                    return stages.map((lbl, idx) => (
+                      <span key={lbl} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <span style={{
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          border: `1px solid ${idx <= stageIdx ? (done ? C.green : C.accent) : C.border}`,
+                          background: idx <= stageIdx ? (done ? '#14532d' : '#1e1b4b') : '#0f172a',
+                          color: idx <= stageIdx ? '#fff' : C.muted,
+                          fontWeight: idx === stageIdx ? 700 : 500,
+                        }}>
+                          {idx < stageIdx || done ? '✓ ' : ''}{lbl}
+                        </span>
+                        {idx < stages.length - 1 && <span style={{ opacity: 0.4 }}>›</span>}
+                      </span>
+                    ))
+                  })()}
+                </div>
               </div>
             ) : (
-              <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial".</div>
+              <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial" — or try speaking Hindi, Hinglish, or Tamil directly.</div>
             )}
           </div>
 
@@ -1208,9 +1279,11 @@ export default function App() {
                 const callerSms = smsByPhone[p.phone]
                 return (
                   <div key={p.phone} style={{ minHeight: 0, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 4, display: 'flex', justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' as const }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, flexWrap: 'wrap' as const }}>
                       <span>{p.name} ({p.lang})</span>
-                      <span style={{ color: C.muted, fontSize: 10 }}>{p.phone}</span>
+                      <span style={{ color: C.muted, fontSize: 10 }}>
+                        {callerSms?.messages?.length ? <span style={style.tag(p.color)}>{callerSms.messages.length} SMS</span> : p.phone}
+                      </span>
                     </div>
                     <div className="bolai-scroll">
                       {callerSms && callerSms.messages.length > 0 ? callerSms.messages.map((msg: any, i: number) => (
