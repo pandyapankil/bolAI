@@ -31,7 +31,7 @@ def greeting_unknown(lang: str) -> str:
 
 def ask_service(lang: str) -> str:
     if lang == "ta":
-        return "சவாரி, உணவு, அல்லது ration card — எது வேண்டும்?"
+        return "சவாரி, உணவு, அல்லது ரேஷன் கார்டு — எது வேண்டும்?"
     if lang == "hinglish":
         return "Ride, food, ya paperwork — kya chahiye?"
     return "Aapko ride, khana, ya kagaz mein se kya chahiye?"
@@ -108,9 +108,11 @@ def ride_ambiguous_destination(matches: list[str], lang: str) -> str:
 def ride_quote_options(rides: list, lang: str) -> str:
     """List ride options with fare and ETA — max 3."""
     lines = []
+    tamil_ride_names = {"auto": "ஆட்டோ", "car": "கார்"}
     for i, r in enumerate(rides[:3]):
         eta_str = f"{r.eta_minutes} நிமிடம்" if lang == "ta" else format_eta(r.eta_minutes)
-        lines.append(f"{i+1}. {r.type.capitalize()} — {format_amount(r.fare)}, {eta_str}")
+        r_label = tamil_ride_names.get(r.type.lower(), r.type.capitalize()) if lang == "ta" else r.type.capitalize()
+        lines.append(f"{i+1}. {r_label} — {format_amount(r.fare)}, {eta_str}")
     opts = "\n".join(lines)
     if lang == "ta":
         return f"கீழே உள்ள வாகனங்கள் உள்ளன:\n{opts}\nஎது வேண்டும்?"
@@ -121,12 +123,13 @@ def ride_quote_options(rides: list, lang: str) -> str:
 
 def ride_confirm_read_back(pickup: str, destination: str, ride_type: str, fare: int, lang: str) -> str:
     if lang == "ta":
+        tamil_ride = {"auto": "ஆட்டோ", "car": "கார்"}.get(ride_type.lower(), ride_type)
         return (
             f"சரி, விவரம் இது.\n"
             f"புறப்படும் இடம்: {pickup}.\n"
             f"செல்லும் இடம்: {destination}.\n"
-            f"வாகனம்: {ride_type.capitalize()}, கட்டணம் {format_amount(fare)}.\n"
-            f"Book செய்யட்டுமா?"
+            f"வாகனம்: {tamil_ride}, கட்டணம் {format_amount(fare)}.\n"
+            f"முன்பதிவு செய்யட்டுமா?"
         )
     if lang == "hinglish":
         return (
@@ -149,8 +152,8 @@ def ride_booked(driver: str, plate: str, eta: int, lang: str) -> str:
     plate_spoken = chars_spaced(plate)
     if lang == "ta":
         return (
-            f"Book ஆகிவிட்டது!\n"
-            f"Driver {driver} வருகிறார்.\n"
+            f"முன்பதிவு முடிந்தது!\n"
+            f"ஓட்டுநர் {driver} வருகிறார்.\n"
             f"வண்டி எண்: {plate_spoken}.\n"
             f"{eta} நிமிடத்தில் வருவார்."
         )
@@ -171,7 +174,7 @@ def ride_booked(driver: str, plate: str, eta: int, lang: str) -> str:
 
 def already_booked(lang: str) -> str:
     if lang == "ta":
-        return "இந்த சவாரி ஏற்கனவே book ஆகிவிட்டது."
+        return "இந்த சவாரி ஏற்கனவே பதிவு ஆகிவிட்டது."
     if lang == "hinglish":
         return "Yeh ride pehle se book ho chuki hai."
     return "Yeh sawari pehle se book ho chuki hai."
@@ -183,7 +186,7 @@ def already_booked(lang: str) -> str:
 
 def food_ask_area(lang: str) -> str:
     if lang == "ta":
-        return "சரி. எந்த பகுதியில் delivery வேண்டும்?"
+        return "சரி. எந்த பகுதியில் டெலிவரி வேண்டும்?"
     if lang == "hinglish":
         return "Theek hai. Delivery kahan chahiye?"
     return "Theek hai. Delivery kahan chahiye aapko?"
@@ -239,7 +242,7 @@ def food_cart_update(items: list[tuple[str, int]], total: int, lang: str) -> str
 
 def food_ask_address(lang: str) -> str:
     if lang == "ta":
-        return "Delivery எங்கே அனுப்பட்டும்? முகவரி சொல்லுங்கள்."
+        return "உணவு எங்கே அனுப்பட்டும்? முகவரி சொல்லுங்கள்."
     if lang == "hinglish":
         return "Delivery kahan bhejein? Address bataiye."
     return "Delivery kahan karein? Apna address bataiye."
@@ -255,7 +258,7 @@ def food_confirm_read_back(restaurant: str, items: list[tuple[str, int]], addres
             f"முகவரி: {address}.\n"
             f"மொத்தம்: {format_amount(total)}.\n"
             f"வரும் நேரம்: {eta} நிமிடம்.\n"
-            f"Order confirm செய்யட்டுமா?"
+            f"ஆர்டரை உறுதி செய்யட்டுமா?"
         )
     if lang == "hinglish":
         return (
@@ -280,7 +283,7 @@ def food_confirm_read_back(restaurant: str, items: list[tuple[str, int]], addres
 
 def food_ordered(restaurant: str, eta: int, lang: str) -> str:
     if lang == "ta":
-        return f"Order ஆகிவிட்டது! {restaurant} இருந்து {eta} நிமிடத்தில் வரும்."
+        return f"ஆர்டர் உறுதியானது! {restaurant} இருந்து {eta} நிமிடத்தில் வரும்."
     if lang == "hinglish":
         return f"Order ho gaya! {restaurant} se {format_eta(eta)} mein aayega."
     return f"Order ho gaya! {restaurant} se {format_eta(eta)} mein aayega."
@@ -292,7 +295,7 @@ def food_ordered(restaurant: str, eta: int, lang: str) -> str:
 
 def paperwork_confirm_intent(lang: str) -> str:
     if lang == "ta":
-        return "Ration card renewal confirm செய்யட்டுமா?"
+        return "ரேஷன் கார்டு புதுப்பிப்பை உறுதி செய்யட்டுமா?"
     if lang == "hinglish":
         return "Ration card renewal karna hai, confirm karun?"
     return "Aap ration card renewal karwana chahte hain, confirm karein?"
@@ -320,10 +323,10 @@ def paperwork_all_confirmed(reference: str, helpline: str, lang: str) -> str:
     helpline_spoken = digits_spaced(helpline)
     if lang == "ta":
         return (
-            f"அனைத்தும் save ஆகிவிட்டது.\n"
-            f"Reference number: {ref_spoken}.\n"
-            f"அடுத்த கட்டம்: district office போக வேண்டும்.\n"
-            f"Helpline: {helpline_spoken}."
+            f"அனைத்தும் சேமிக்கப்பட்டது.\n"
+            f"குறிப்பு எண்: {ref_spoken}.\n"
+            f"அடுத்த கட்டம்: மாவட்ட அலுவலகம் செல்ல வேண்டும்.\n"
+            f"உதவி எண்: {helpline_spoken}."
         )
     if lang == "hinglish":
         return (
@@ -343,7 +346,7 @@ def paperwork_all_confirmed(reference: str, helpline: str, lang: str) -> str:
 def unknown_task_helpline(helpline: str, lang: str) -> str:
     helpline_spoken = digits_spaced(helpline)
     if lang == "ta":
-        return f"இதற்கு helpline அழைக்கவும்.\nஎண்: {helpline_spoken}."
+        return f"இதற்கு உதவி எண்ணை அழைக்கவும்.\nஎண்: {helpline_spoken}."
     if lang == "hinglish":
         return f"Is kaam ke liye helpline pe call karein.\nNumber: {helpline_spoken}."
     return f"Is kaam ke liye helpline pe call karein.\nNumber hai: {helpline_spoken}."
@@ -357,10 +360,10 @@ def receipt_ride(driver: str, plate: str, pickup: str, destination: str, fare: i
     if lang == "ta":
         return (
             f"[SMS Receipt]\n"
-            f"சவாரி book ஆகிவிட்டது.\n"
+            f"சவாரி உறுதி ஆனது.\n"
             f"புறப்படும் இடம்: {pickup}.\n"
             f"செல்லும் இடம்: {destination}.\n"
-            f"Driver: {driver}.\n"
+            f"ஓட்டுநர்: {driver}.\n"
             f"வண்டி: {plate}.\n"
             f"கட்டணம்: {format_amount(fare)}, நேரம்: {eta} நிமிடம்."
         )
@@ -390,7 +393,7 @@ def receipt_food(restaurant: str, items: list[tuple[str, int]], address: str, to
     if lang == "ta":
         return (
             f"[SMS Receipt]\n"
-            f"Order confirm.\n"
+            f"ஆர்டர் உறுதி ஆனது.\n"
             f"உணவகம்: {restaurant}.\n"
             f"உணவு: {item_text}.\n"
             f"முகவரி: {address}.\n"
@@ -421,11 +424,11 @@ def receipt_paperwork(name: str, card_no: str, reference: str, helpline: str, la
     if lang == "ta":
         return (
             f"[DEMO Receipt]\n"
-            f"Ration card renewal.\n"
+            f"ரேஷன் கார்டு புதுப்பிப்பு.\n"
             f"பெயர்: {name}.\n"
-            f"Card எண்: {card_spoken}.\n"
-            f"Reference: {reference}.\n"
-            f"Helpline: {helpline_spoken}."
+            f"அட்டை எண்: {card_spoken}.\n"
+            f"குறிப்பு எண்: {reference}.\n"
+            f"உதவி எண்: {helpline_spoken}."
         )
     if lang == "hinglish":
         return (
@@ -452,7 +455,15 @@ def receipt_paperwork(name: str, card_no: str, reference: str, helpline: str, la
 
 def confidence_retry_narrow(slot: str, lang: str) -> str:
     if lang == "ta":
-        return f"மன்னிக்கவும், {slot} தெளிவாக புரியவில்லை. மீண்டும் சொல்லுங்கள்."
+        ta_slots = {
+            "pickup": "புறப்படும் இடம்",
+            "destination": "செல்லும் இடம்",
+            "delivery area": "டெலிவரி பகுதி",
+            "restaurant": "உணவகம்",
+            "item": "உணவு",
+        }
+        slot_label = ta_slots.get(slot.lower(), slot)
+        return f"மன்னிக்கவும், {slot_label} தெளிவாக புரியவில்லை. மீண்டும் சொல்லுங்கள்."
     if lang == "hinglish":
         return f"Samajh nahi aaya. {slot} phir bataiye."
     return f"Thoda samajh nahi aaya. {slot} phir se bataiye."
@@ -461,7 +472,7 @@ def confidence_retry_narrow(slot: str, lang: str) -> str:
 def confidence_retry_choices(choices: list[str], lang: str) -> str:
     opts = "\n".join(f"{i+1}. {c}" for i, c in enumerate(choices[:3]))
     if lang == "ta":
-        return f"இந்த options இல் ஒன்று தேர்ந்தெடுங்கள்:\n{opts}"
+        return f"இதில் ஒன்றைத் தேர்ந்தெடுங்கள்:\n{opts}"
     if lang == "hinglish":
         return f"In mein se chunein:\n{opts}"
     return f"In mein se koi ek chunein:\n{opts}"
@@ -493,14 +504,15 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
         destination = slots.get("destination")
         details = []
         if pickup:
-            details.append(f"Pickup: {pickup}")
+            p_lbl = "புறப்படும் இடம்" if lang == "ta" else "Pickup"
+            details.append(f"{p_lbl}: {pickup}")
         if destination:
-            label = "Drop" if lang == "hinglish" else "Destination"
-            details.append(f"{label}: {destination}")
+            d_lbl = "செல்லும் இடம்" if lang == "ta" else ("Drop" if lang == "hinglish" else "Destination")
+            details.append(f"{d_lbl}: {destination}")
         detail_line = f"\n{', '.join(details)}." if details else ""
         if lang == "ta":
             return (
-                f"Namaste! வணக்கம்! உங்கள் பழைய சவாரி request இருக்கிறது."
+                f"Namaste! வணக்கம்! உங்கள் பழைய சவாரி கோரிக்கை உள்ளது."
                 f"{detail_line}\n"
                 f"தொடரட்டுமா?"
             )
@@ -519,8 +531,8 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
         restaurant = slots.get("restaurant")
         if lang == "ta":
             if restaurant:
-                return f"Namaste! வணக்கம்! உங்கள் {restaurant} order இருக்கிறது. தொடரட்டுமா?"
-            return "Namaste! வணக்கம்! உங்கள் பழைய உணவு order இருக்கிறது. தொடரட்டுமா?"
+                return f"Namaste! வணக்கம்! உங்கள் {restaurant} ஆர்டர் உள்ளது. தொடரட்டுமா?"
+            return "Namaste! வணக்கம்! உங்கள் பழைய உணவு ஆர்டர் உள்ளது. தொடரட்டுமா?"
         if lang == "hinglish":
             if restaurant:
                 return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Continue karein?"
@@ -530,12 +542,12 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
         return "Namaste! வணக்கம்! Aapka pehla khane ka order tha. Jaari rakhein?"
     if flow == "paperwork_flow":
         if lang == "ta":
-            return "Namaste! வணக்கம்! Ration card renewal form தொடரட்டுமா?"
+            return "Namaste! வணக்கம்! ரேஷன் கார்டு படிவம் தொடரட்டுமா?"
         if lang == "hinglish":
             return "Namaste! வணக்கம்! Ration card renewal continue karein?"
         return "Namaste! வணக்கம்! Ration card renewal jaari rakhein?"
     if lang == "ta":
-        return "Namaste! வணக்கம்! பழைய request இருக்கிறது. தொடரட்டுமா?"
+        return "Namaste! வணக்கம்! பழைய கோரிக்கை உள்ளது. தொடரட்டுமா?"
     return "Namaste! வணக்கம்! Pehle wali request mili. Jaari rakhein?"
 
 
@@ -549,9 +561,11 @@ def resume_declined(lang: str) -> str:
 
 def finish_current_first(flow: str, lang: str) -> str:
     names = {"ride_flow": "ride", "food_flow": "food order", "paperwork_flow": "ration card"}
-    name = names.get(flow, "current task")
+    ta_names = {"ride_flow": "சவாரி", "food_flow": "உணவு ஆர்டர்", "paperwork_flow": "ரேஷன் கார்டு"}
     if lang == "ta":
-        return f"முதலில் இந்த {name} முடிக்க வேண்டும். Cancel செய்யட்டுமா?"
+        name = ta_names.get(flow, "கோரிக்கையை")
+        return f"முதலில் இந்த {name} முடிக்க வேண்டும். ரத்து செய்யட்டுமா?"
+    name = names.get(flow, "current task")
     if lang == "hinglish":
         return f"Pehle yeh {name} finish karein. Cancel karein?"
     return f"Pehle yeh {name} poora karein. Cancel karein?"

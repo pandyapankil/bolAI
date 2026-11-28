@@ -243,7 +243,7 @@ PAPERWORK_LABELS_TAMIL = {
     "ration_card_number": "ரேஷன் கார்டு எண்",
     "address_landmark": "முகவரி",
     "mobile": "மொபைல் எண்",
-    "mock_id": "ID",
+    "mock_id": "அடையாள எண்",
 }
 
 

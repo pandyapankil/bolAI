@@ -6,7 +6,57 @@
     <title>BolAI — Native Language Voice Agent</title>
     <style>
       * { box-sizing: border-box; margin: 0; padding: 0; }
-      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; }
+      html, body, #root { height: 100%; }
+      body {
+        font-family: 'Noto Sans Tamil', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+        background: #0f172a;
+        color: #e2e8f0;
+      }
+      .bolai-root {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        overflow: hidden;
+        background: #0f172a;
+        color: #e2e8f0;
+        font-family: 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+        font-size: 14px;
+      }
+      .bolai-body {
+        display: grid;
+        grid-template-columns: minmax(320px, 390px) minmax(420px, 1.45fr) minmax(270px, 340px);
+        flex: 1;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .bolai-col {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      .bolai-col-left { border-right: 1px solid #334155; }
+      .bolai-col-right { border-left: 1px solid #334155; }
+      .bolai-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+      .bolai-sms-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 8px;
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+      @media (max-width: 960px) {
+        html, body, #root { height: auto; }
+        .bolai-root { height: auto; min-height: 100vh; overflow: visible; }
+        .bolai-body { grid-template-columns: 1fr; overflow: visible; }
+        .bolai-col { height: auto; overflow: visible; border-left: none !important; border-right: none !important; }
+      }
     </style>
   </head>
   <body>

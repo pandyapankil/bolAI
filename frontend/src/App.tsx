@@ -9,13 +9,15 @@ const C = {
   input: '#0f172a',
 }
 
+const FONT_STACK = "'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif"
+
 const style = {
-  root: { display: 'flex', flexDirection: 'column' as const, minHeight: '100vh', background: C.bg, color: C.text, fontFamily: 'system-ui, sans-serif', fontSize: 14 },
-  banner: (hasVoice: boolean) => ({ background: hasVoice ? '#14532d' : '#1e3a8a', color: '#fff', padding: '7px 16px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }),
-  header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '10px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const },
-  body: { display: 'flex', flex: 1, flexWrap: 'wrap' as const, overflow: 'auto' },
-  col: { display: 'flex', flexDirection: 'column' as const, overflow: 'hidden' },
-  panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 8, padding: 12, display: 'flex', flexDirection: 'column' as const },
+  root: { fontFamily: FONT_STACK },
+  banner: (hasVoice: boolean) => ({ background: hasVoice ? '#14532d' : '#1e3a8a', color: '#fff', padding: '6px 16px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0 }),
+  header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '8px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const, flexShrink: 0 },
+  body: { },
+  col: { },
+  panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 6, padding: 10, display: 'flex', flexDirection: 'column' as const },
   panelTitle: { fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: C.muted, textTransform: 'uppercase' as const, marginBottom: 8 },
   btn: (color?: string) => ({
     background: color || C.accent, color: '#fff', border: 'none', borderRadius: 6,
@@ -73,20 +75,135 @@ function spaceAlnumChars(code: string): string {
     .join(', ')
 }
 
+const HINDI_0_99 = [
+  'शून्य', 'एक', 'दो', 'तीन', 'चार', 'पांच', 'छह', 'सात', 'आठ', 'नौ',
+  'दस', 'ग्यारह', 'बारह', 'तेरह', 'चौदह', 'पंद्रह', 'सोलह', 'सत्रह', 'अठारह', 'उन्नीस',
+  'बीस', 'इक्कीस', 'बाईस', 'तेईस', 'चौबीस', 'पच्चीस', 'छब्बीस', 'सत्ताईस', 'अट्ठाईस', 'उनतीस',
+  'तीस', 'इकतीस', 'बत्तीस', 'तैंतीस', 'चौंतीस', 'पैंतीस', 'छत्तीस', 'सैंतीस', 'अड़तीस', 'उनतालीस',
+  'चालीस', 'इकतालीस', 'बयालीस', 'तैंतीस', 'चवालीस', 'पैंतालीस', 'छियालीस', 'सैंतालीस', 'अड़तालीस', 'उनचास',
+  'पचास', 'इक्यावन', 'बावन', 'तिरेपन', 'चौवन', 'पचपन', 'छप्पन', 'सत्तावन', 'अट्ठावन', 'उनसठ',
+  'साठ', 'इकसठ', 'बासठ', 'तिरेसठ', 'चौंसठ', 'पैंसठ', 'छियासठ', 'सड़सठ', 'अड़सठ', 'उनहत्तर',
+  'सत्तर', 'इकहत्तर', 'बहत्तर', 'तिहत्तर', 'चौहत्तर', 'पचहत्तर', 'छिहत्तर', 'सतहत्तर', 'अठहत्तर', 'उनासी',
+  'अस्सी', 'इक्यासी', 'बयासी', 'तिरासी', 'चौरासी', 'पचासी', 'छियासी', 'सत्तासी', 'अट्ठासी', 'नवासी',
+  'नब्बे', 'इक्यानवे', 'बानवे', 'तिरानवे', 'चौरानवे', 'पचानवे', 'छियानवे', 'सत्तानवे', 'अट्ठानवे', 'निन्यानवे',
+]
+HINDI_0_99[43] = 'तैंतालीस'
+
+const TAMIL_DIGITS = ['பூஜ்ஜியம்', 'ஒன்று', 'இரண்டு', 'மூன்று', 'நான்கு', 'ஐந்து', 'ஆறு', 'ஏழு', 'எட்டு', 'ஒன்பது']
+const TAMIL_0_19 = [
+  ...TAMIL_DIGITS,
+  'பத்து', 'பதினொன்று', 'பன்னிரண்டு', 'பதின்மூன்று', 'பதினான்கு',
+  'பதினைந்து', 'பதினாறு', 'பதினேழு', 'பதினெட்டு', 'பத்தொன்பது',
+]
+const TAMIL_TENS_EXACT: Record<number, string> = {
+  2: 'இருபது', 3: 'முப்பது', 4: 'நாற்பது', 5: 'ஐம்பது', 6: 'அறுபது', 7: 'எழுபது', 8: 'எண்பது', 9: 'தொண்ணூறு',
+}
+const TAMIL_TENS_PREFIX: Record<number, string> = {
+  2: 'இருபத்து', 3: 'முப்பத்து', 4: 'நாற்பத்து', 5: 'ஐம்பத்து', 6: 'அறுபத்து', 7: 'எழுபத்து', 8: 'எண்பத்து', 9: 'தொண்ணூற்று',
+}
+const TAMIL_HUNDREDS_EXACT: Record<number, string> = {
+  1: 'நூறு', 2: 'இருநூறு', 3: 'முந்நூறு', 4: 'நானூறு', 5: 'ஐந்நூறு', 6: 'அறுநூறு', 7: 'எழுநூறு', 8: 'எண்ணூறு', 9: 'தொள்ளாயிரம்',
+}
+const TAMIL_HUNDREDS_PREFIX: Record<number, string> = {
+  1: 'நூற்று', 2: 'இருநூற்று', 3: 'முந்நூற்று', 4: 'நானூற்று', 5: 'ஐந்நூற்று', 6: 'அறுநூற்று', 7: 'எழுநூற்று', 8: 'எண்ணூற்று', 9: 'தொள்ளாயிரத்து',
+}
+const ENGLISH_0_19 = [
+  'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+  'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
+]
+const ENGLISH_TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety']
+
+function numToHindi(n: number): string {
+  if (n < 100) return HINDI_0_99[n] ?? String(n)
+  if (n < 1000) {
+    const h = Math.floor(n / 100), rem = n % 100
+    return rem === 0 ? `${HINDI_0_99[h]} सौ` : `${HINDI_0_99[h]} सौ ${numToHindi(rem)}`
+  }
+  if (n < 100000) {
+    const t = Math.floor(n / 1000), rem = n % 1000
+    return rem === 0 ? `${numToHindi(t)} हज़ार` : `${numToHindi(t)} हज़ार ${numToHindi(rem)}`
+  }
+  return String(n).split('').map(c => HINDI_0_99[Number(c)]).join(' ')
+}
+
+function numToTamil(n: number): string {
+  if (n < 20) return TAMIL_0_19[n] ?? String(n)
+  if (n < 100) {
+    const t = Math.floor(n / 10), rem = n % 10
+    return rem === 0 ? TAMIL_TENS_EXACT[t] : `${TAMIL_TENS_PREFIX[t]} ${TAMIL_0_19[rem]}`
+  }
+  if (n < 1000) {
+    const h = Math.floor(n / 100), rem = n % 100
+    return rem === 0 ? TAMIL_HUNDREDS_EXACT[h] : `${TAMIL_HUNDREDS_PREFIX[h]} ${numToTamil(rem)}`
+  }
+  return String(n).split('').map(c => TAMIL_DIGITS[Number(c)]).join(' ')
+}
+
+function numToEnglish(n: number): string {
+  if (n < 20) return ENGLISH_0_19[n] ?? String(n)
+  if (n < 100) {
+    const t = Math.floor(n / 10), rem = n % 10
+    return rem === 0 ? ENGLISH_TENS[t] : `${ENGLISH_TENS[t]} ${ENGLISH_0_19[rem]}`
+  }
+  if (n < 1000) {
+    const h = Math.floor(n / 100), rem = n % 100
+    return rem === 0 ? `${ENGLISH_0_19[h]} hundred` : `${ENGLISH_0_19[h]} hundred ${numToEnglish(rem)}`
+  }
+  return String(n).split('').map(c => ENGLISH_0_19[Number(c)]).join(' ')
+}
+
+function numToWordsForLang(n: number, lang: string): string {
+  if (lang === 'ta') return numToTamil(n)
+  if (lang === 'hinglish') return numToEnglish(n)
+  return numToHindi(n)
+}
+
+function digitToWordForLang(d: string, lang: string): string {
+  const i = Number(d)
+  if (lang === 'ta') return TAMIL_DIGITS[i] ?? d
+  if (lang === 'hinglish') return ENGLISH_0_19[i] ?? d
+  return HINDI_0_99[i] ?? d
+}
+
 function cleanTextForSpeech(text: string, lang: string = 'hi'): string {
   let out = text
     .replace(/\[SMS Receipt\]/gi, '')
     .replace(/\[DEMO Receipt\]/gi, '')
   if (lang === 'ta') {
-    out = out.replace(/Namaste!\s*/gi, '')
+    out = out
+      .replace(/Namaste!\s*/gi, '')
+      .replace(/\btwo roti\b/gi, 'இரண்டு ரொட்டி')
+      .replace(/\bcurd rice\b/gi, 'தயிர் சாதம்')
+      .replace(/\bpani puri\b/gi, 'பானி பூரி')
+      .replace(/\baloo tikki\b/gi, 'ஆலு டிக்கி')
+      .replace(/\bthali\b/gi, 'தாலி')
+      .replace(/\bdosa\b/gi, 'தோசை')
+      .replace(/\bidli\b/gi, 'இட்லி')
+      .replace(/\bsamosa\b/gi, 'சமோசா')
+      .replace(/\bdal\b/gi, 'தால்')
+      .replace(/\bAuto\b/gi, 'ஆட்டோ')
+      .replace(/\bCar\b/gi, 'கார்')
+      .replace(/\bDriver\b/gi, 'ஓட்டுநர்')
+      .replace(/\bOrder\b/gi, 'ஆர்டர்')
+      .replace(/\bconfirm\b/gi, 'உறுதி')
+      .replace(/\bDelivery\b/gi, 'டெலிவரி')
   } else {
     out = out.replace(/வணக்கம்!\s*/g, '')
   }
+
+  const rupeeUnit = lang === 'hi' ? 'रुपये' : lang === 'ta' ? 'ரூபாய்' : 'rupees'
+  const minuteUnit = lang === 'hi' ? 'मिनट' : lang === 'ta' ? 'நிமிடம்' : 'minutes'
+
   return out
     .replace(/\b[A-Z]{2}\d{1,2}\s+[A-Z]{1,3}\s+\d{3,4}\b/g, m => spaceAlnumChars(m))
     .replace(/\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b/g, m => spaceAlnumChars(m))
-    .replace(/₹(\d+)/g, '$1 rupees')
+    .replace(/₹\s*(\d+)/g, (_, num) => `${numToWordsForLang(Number(num), lang)} ${rupeeUnit}`)
+    .replace(/\b(\d+)\s*minutes?\b/gi, (_, num) => `${numToWordsForLang(Number(num), lang)} ${minuteUnit}`)
+    .replace(/\b(\d+)x\b/gi, (_, num) => numToWordsForLang(Number(num), lang))
+    .replace(/\b\d{2,}\b/g, m => numToWordsForLang(Number(m), lang))
+    .replace(/\b\d\b/g, m => digitToWordForLang(m, lang))
     .replace(/\n+/g, '. ')
+    .replace(/\s{2,}/g, ' ')
     .trim()
 }
 
@@ -815,7 +932,7 @@ export default function App() {
   })
 
   return (
-    <div style={style.root}>
+    <div className="bolai-root" style={style.root}>
       {/* Voice & Key Status Banner */}
       <div style={style.banner(Boolean(status?.gemini_configured))}>
         <span>{status?.gemini_configured ? '🟢' : speechRecSupported && ttsSupported ? '🎙️' : '🟡'}</span>
@@ -898,9 +1015,9 @@ export default function App() {
       </div>
 
       {/* Body */}
-      <div style={style.body}>
+      <div className="bolai-body">
         {/* Left: Call Simulator + Live Mic */}
-        <div style={{ ...style.col, flex: '1 1 340px', maxWidth: 420, minWidth: 300, borderRight: `1px solid ${C.border}` }}>
+        <div className="bolai-col bolai-col-left">
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Caller Persona</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
@@ -1008,9 +1125,9 @@ export default function App() {
           </div>
 
           {/* Chat transcript + Quick Sample Chips */}
-          <div style={{ ...style.panel, flex: 1, minHeight: 260, overflow: 'hidden' }}>
+          <div data-testid="chat-panel" style={{ ...style.panel, flex: 1, minHeight: 0, overflow: 'hidden' }}>
             <div style={style.panelTitle}>Conversation — {selectedPersona.name}</div>
-            <div ref={chatRef} style={{ flex: 1, overflowY: 'auto' as const, display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
+            <div ref={chatRef} className="bolai-scroll" style={{ display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
               {messages.length === 0 && (
                 <div style={{ color: C.muted, fontSize: 12, textAlign: 'center', marginTop: 20 }}>
                   Press "Start / Redial", then speak naturally or type below
@@ -1029,7 +1146,7 @@ export default function App() {
             {callActive && (
               <>
                 {showQaTools && (
-                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' as const, marginTop: 6 }}>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' as const, marginTop: 6, flexShrink: 0, maxHeight: 54, overflowY: 'auto' as const }}>
                     {selectedPersona.samples.map((s, idx) => (
                       <button
                         key={idx}
@@ -1062,8 +1179,8 @@ export default function App() {
         </div>
 
         {/* Centre: Live status + SMS Simulator */}
-        <div style={{ ...style.col, flex: '2 1 420px', minWidth: 300 }}>
-          <div style={{ ...style.panel, flexShrink: 0 }}>
+        <div className="bolai-col">
+          <div data-testid="live-status-panel" style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Live Call Status</div>
             {session ? (
               <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' as const, fontSize: 12 }}>
@@ -1085,13 +1202,13 @@ export default function App() {
             )}
           </div>
 
-          <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
+          <div data-testid="sms-panel" style={{ ...style.panel, flex: 1, minHeight: 0, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
-            <div style={{ display: 'flex', gap: 8, flex: 1, flexWrap: 'wrap' as const, overflowY: 'auto' as const }}>
+            <div className="bolai-sms-grid">
               {displaySmsCallers.map(p => {
                 const callerSms = smsByPhone[p.phone]
                 return (
-                  <div key={p.phone} style={{ flex: '1 1 160px', minWidth: 150, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
+                  <div key={p.phone} style={{ minHeight: 0, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
                     <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 6, display: 'flex', justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' as const }}>
                       <span>{p.name} ({p.lang})</span>
                       <span style={{ color: C.muted, fontSize: 10 }}>{p.phone}</span>
@@ -1114,10 +1231,10 @@ export default function App() {
         </div>
 
         {/* Right: Receipts, Drafts, Callbacks */}
-        <div style={{ ...style.col, flex: '1 1 280px', minWidth: 260, borderLeft: `1px solid ${C.border}` }}>
-          <div style={{ ...style.panel, flex: 1, minHeight: 200, overflow: 'hidden' }}>
+        <div className="bolai-col bolai-col-right">
+          <div data-testid="receipts-panel" style={{ ...style.panel, flex: '1 1 0', minHeight: 120, overflow: 'hidden' }}>
             <div style={style.panelTitle}>🧾 Receipts ({receipts.length})</div>
-            <div style={{ flex: 1, overflowY: 'auto' as const }}>
+            <div className="bolai-scroll">
               {receipts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No receipts yet</div>}
               {receipts.map((r: any, i: number) => (
                 <div key={i} style={{ background: C.input, borderRadius: 8, padding: 8, marginBottom: 8, fontSize: 11, border: `1px solid ${C.border}` }}>
@@ -1133,28 +1250,32 @@ export default function App() {
             </div>
           </div>
 
-          <div style={{ ...style.panel, flexShrink: 0 }}>
+          <div data-testid="drafts-panel" style={{ ...style.panel, flexShrink: 0, maxHeight: 155, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📄 Ration Card Drafts ({drafts.length})</div>
-            {drafts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No drafts saved</div>}
-            {drafts.slice(0, 3).map((d: any, i: number) => (
-              <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
-                <div style={{ fontWeight: 700 }}>{d.full_name}</div>
-                <div style={{ color: C.muted }}>Ref: {d.reference} · {d.status}</div>
-                <div style={{ color: C.muted, fontSize: 10 }}>Card: {d.ration_card_number} · Helpline: {d.helpline}</div>
-              </div>
-            ))}
+            <div className="bolai-scroll">
+              {drafts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No drafts saved</div>}
+              {drafts.slice(0, 3).map((d: any, i: number) => (
+                <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
+                  <div style={{ fontWeight: 700 }}>{d.full_name}</div>
+                  <div style={{ color: C.muted }}>Ref: {d.reference} · {d.status}</div>
+                  <div style={{ color: C.muted, fontSize: 10 }}>Card: {d.ration_card_number} · Helpline: {d.helpline}</div>
+                </div>
+              ))}
+            </div>
           </div>
 
-          <div style={{ ...style.panel, flexShrink: 0 }}>
+          <div data-testid="callbacks-panel" style={{ ...style.panel, flexShrink: 0, maxHeight: 155, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📞 Callback Records ({callbacks.length})</div>
-            {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}
-            {callbacks.slice(0, 5).map((cb: any, i: number) => (
-              <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
-                <div style={{ color: C.amber, fontWeight: 700 }}>{cb.caller_name || cb.caller_phone}</div>
-                <div style={{ color: C.muted }}>Step: {cb.pending_step} ({cb.reason})</div>
-                <div style={{ color: C.muted, fontSize: 9 }}>Expires: {new Date(cb.expires_at * 1000).toLocaleTimeString()}</div>
-              </div>
-            ))}
+            <div className="bolai-scroll">
+              {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}
+              {callbacks.slice(0, 5).map((cb: any, i: number) => (
+                <div key={i} style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
+                  <div style={{ color: C.amber, fontWeight: 700 }}>{cb.caller_name || cb.caller_phone}</div>
+                  <div style={{ color: C.muted }}>Step: {cb.pending_step} ({cb.reason})</div>
+                  <div style={{ color: C.muted, fontSize: 9 }}>Expires: {new Date(cb.expires_at * 1000).toLocaleTimeString()}</div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       </div>

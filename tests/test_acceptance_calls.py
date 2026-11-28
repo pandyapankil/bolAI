@@ -128,7 +128,7 @@ def test_call_2():
     r2 = turn(engine, session, "தமிழில் பேசுங்கள்")
     step(name, "language_switched_to_tamil", lambda: session.language == "ta")
     step(name, "switch_did_not_corrupt_address", lambda: session.delivery_address is None)
-    step(name, "reply_in_tamil_after_switch", assert_contains, r2.reply, "delivery", label="Tamil ask_area")
+    step(name, "reply_in_tamil_after_switch", assert_contains, r2.reply, "டெலிவரி", label="Tamil ask_area")
 
     # Delivery area -> Mandir -> lists restaurants in Tamil
     r3 = turn(engine, session, "Mandir")

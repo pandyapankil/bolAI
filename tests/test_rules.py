@@ -519,3 +519,45 @@ def test_anonymous_calls_do_not_share_drop_resume():
     assert d2 is None
     assert s2.pickup is None
     assert "Sai Baba Mandir" not in g2
+
+
+def test_format_tts_text_consistent_numbers_per_language():
+    import re
+    from backend.dialogue.formatter import format_tts_text
+
+    # Hindi: all fares, ETAs, list numbers, spaced plates -> Hindi Devanagari number words
+    hi_ride = T.ride_quote_options(__import__("backend.dialogue.fixtures_loader", fromlist=["RIDES"]).RIDES, "hi")
+    hi_spoken = format_tts_text(hi_ride, "hi")
+    assert not re.search(r"\d", hi_spoken), f"Stray ASCII digits in Hindi TTS: {hi_spoken!r}"
+    assert "अस्सी रुपये" in hi_spoken and "छह मिनट" in hi_spoken and "दो सौ दस रुपये" in hi_spoken
+
+    hi_booked = format_tts_text(T.ride_booked("Suresh", "HR26 TK 4371", 6, "hi"), "hi")
+    assert not re.search(r"\d", hi_booked), f"Stray digits in Hindi booked TTS: {hi_booked!r}"
+    assert "दो छह" in hi_booked and "चार तीन सात एक" in hi_booked and "छह मिनट" in hi_booked
+
+    # Tamil: all fares, ETAs, list numbers -> Tamil words, no English "rupees" or "minutes"
+    ta_confirm = T.food_confirm_read_back("Sharmaji Ka Dhaba", [("thali", 120)], "Sai Baba Mandir", 120, 30, "ta")
+    ta_spoken = format_tts_text(ta_confirm, "ta")
+    assert not re.search(r"\d", ta_spoken), f"Stray ASCII digits in Tamil TTS: {ta_spoken!r}"
+    assert "நூற்று இருபது ரூபாய்" in ta_spoken and "முப்பது நிமிடம்" in ta_spoken
+    assert "rupees" not in ta_spoken.lower() and "thali" not in ta_spoken.lower()
+
+    # Hinglish: consistent English number words
+    hg_booked = format_tts_text(T.ride_booked("Suresh", "HR26 TK 4371", 6, "hinglish"), "hinglish")
+    assert not re.search(r"\d", hg_booked), f"Stray ASCII digits in Hinglish TTS: {hg_booked!r}"
+    assert "two six" in hg_booked and "six minutes" in hg_booked
+
+
+def test_tamil_templates_have_clean_tamil_text():
+    for txt in (
+        T.ask_service("ta"),
+        T.ride_confirm_read_back("Sai Baba Mandir", "Railway Station", "auto", 80, "ta"),
+        T.ride_booked("Suresh", "HR26 TK 4371", 6, "ta"),
+        T.food_ask_area("ta"),
+        T.food_confirm_read_back("Sharmaji Ka Dhaba", [("thali", 120)], "Sai Baba Mandir", 120, 30, "ta"),
+        T.food_ordered("Sharmaji Ka Dhaba", 30, "ta"),
+        T.paperwork_confirm_intent("ta"),
+        T.paperwork_all_confirmed("RC-2024-1251", "1800000000", "ta"),
+    ):
+        for bad in ("delivery", "confirm", "order", "book", "driver", "ration card", "helpline"):
+            assert bad not in txt.lower(), f"English token {bad!r} leaked into Tamil UI text: {txt!r}"
