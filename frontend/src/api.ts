@@ -43,8 +43,16 @@ export const api = {
   getStatus: (): Promise<StatusResponse> =>
     fetch(`${BASE}/api/status`).then(r => r.json()),
 
-  getDashboard: (): Promise<any> =>
-    fetch(`${BASE}/api/dashboard`).then(r => r.json()),
+  getDashboard: async (phone?: string): Promise<any> => {
+    const qs = phone ? `?phone=${encodeURIComponent(phone)}` : ''
+    const r = await fetch(`${BASE}/api/dashboard${qs}`)
+    if (!r.ok) {
+      const err: any = new Error(`Dashboard error ${r.status}`)
+      err.status = r.status
+      throw err
+    }
+    return r.json()
+  },
 
   startCall: (phone: string, caller_name?: string): Promise<{ session_id: string; reply: string; session: SessionState; is_redial: boolean }> =>
     fetch(`${BASE}/api/sim/start`, {

@@ -28,15 +28,16 @@ from backend import config, db, session_manager as sm
 
 
 async def _asgi_request(method: str, path: str, body: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None):
+    clean_path, _, qs = path.partition("?")
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
         "method": method.upper(),
         "scheme": "http",
-        "path": path,
-        "raw_path": path.encode("ascii"),
-        "query_string": b"",
+        "path": clean_path,
+        "raw_path": clean_path.encode("ascii"),
+        "query_string": qs.encode("ascii"),
         "headers": headers or [],
         "server": ("example.com", 80),
         "client": ("127.0.0.1", 12345),
@@ -610,3 +611,91 @@ def test_real_sms_disabled_and_twilio_signature_and_admin_guard(monkeypatch):
         _asgi_request("POST", "/api/reset", headers=[(b"x-admin-token", b"adm-123")])
     )
     assert st_rst_ok == 200
+
+
+def test_upsample_8k_to_16k_and_post_turncomplete_transcript_flush(monkeypatch):
+    pcm8k = struct.pack("<4h", 0, 1000, 2000, 3000)
+    pcm16k = th.upsample_8k_to_16k_pcm16(pcm8k)
+    assert len(pcm16k) == len(pcm8k) * 2
+    samples16 = struct.unpack("<8h", pcm16k)
+    assert samples16[0] == 0 and samples16[1] == 500 and samples16[2] == 1000
+
+    class FakeWs:
+        def __init__(self, incoming_queue: asyncio.Queue):
+            self.sent: list[dict] = []
+            self.incoming = incoming_queue
+
+        async def send(self, raw: str):
+            self.sent.append(json.loads(raw))
+
+        async def close(self):
+            await self.incoming.put(None)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.incoming.get()
+            if item is None:
+                raise StopAsyncIteration
+            return json.dumps(item)
+
+    async def run():
+        q: asyncio.Queue = asyncio.Queue()
+        fake_ws = FakeWs(q)
+
+        class FakeWsModule:
+            @staticmethod
+            async def connect(url, max_size=None):
+                return fake_ws
+
+        monkeypatch.setattr(gl, "websockets", FakeWsModule)
+        monkeypatch.setattr(gl, "GEMINI_CONFIGURED", True)
+        monkeypatch.setattr(gl, "GEMINI_API_KEY", "test-key")
+
+        engine = DialogueEngine()
+        session = engine.start_call("+919810000001").session
+        turns = []
+        reply_completed = False
+
+        async def on_turn(res):
+            turns.append(res)
+
+        def on_done():
+            nonlocal reply_completed
+            reply_completed = True
+
+        bridge = gl.GeminiLiveBridge(
+            session,
+            engine,
+            on_turn_result=on_turn,
+            on_reply_complete=on_done,
+            setup_timeout=0.5,
+            tx_idle_flush_seconds=0.05,
+        )
+        q.put_nowait({"setupComplete": {}})
+        assert await bridge.connect() is True
+
+        await bridge.speak_text("Namaste Ramesh ji")
+        await q.put({"serverContent": {"turnComplete": True}})
+        await asyncio.sleep(0.02)
+        assert reply_completed is True
+
+        # Transcript arrives AFTER turnComplete without finished=True -> idle flush processes it cleanly!
+        await q.put({"serverContent": {"inputTranscription": {"text": "Auto book karna hai"}}})
+        await asyncio.sleep(0.1)
+        assert len(turns) == 1
+        assert session.active_flow == "ride_flow"
+        await bridge.close()
+
+    asyncio.run(run())
+
+
+def test_admin_token_allows_caller_scoped_dashboard(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_API_TOKEN", "adm-123")
+    st_scoped, _, body_scoped = asyncio.run(
+        _asgi_request("GET", "/api/dashboard?phone=%2B919810000001")
+    )
+    assert st_scoped == 200
+    parsed = json.loads(body_scoped.decode("utf-8"))
+    assert "receipts" in parsed and "sms_by_caller" in parsed

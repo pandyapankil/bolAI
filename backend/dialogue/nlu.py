@@ -27,8 +27,8 @@ AFFIRMATIVE_PHRASES = (
 )
 
 NEGATIVE = {
-    "nahi", "nahin", "naa", "no", "nope", "mat", "cancel", "band", "stop",
-    "illai", "illa",
+    "nahi", "nahin", "naa", "no", "not", "nope", "dont", "don't", "never",
+    "mat", "cancel", "band", "stop", "illai", "illa",
     # Devanagari Hindi
     "नहीं", "ना", "मत", "रद्द", "कैंसल", "बंद",
     # Tamil
@@ -36,10 +36,22 @@ NEGATIVE = {
 }
 
 NEGATIVE_PHRASES = (
+    "do not", "don't", "dont", "not now",
     "mat karo", "nahi chahiye", "band karo", "cancel karo", "rahanedo", "rehne do",
     "मत करो", "नहीं चाहिए", "रहने दो", "रद्द करो",
     "வேண்டாம்", "இல்லை",
 )
+
+NON_CONSENT_MARKERS = {
+    "kya", "kyon", "kyun", "kaise", "kab", "kaun", "matlab", "meaning",
+    "what", "why", "how", "when", "which", "who",
+    "was", "were", "earlier", "before", "answer", "said", "quote", "asked",
+    "pickup", "drop", "destination", "address", "name", "naam",
+    "tha", "thi", "pehle", "pichla", "pichli", "bola", "kaha",
+    "maybe", "shayad", "agar", "if",
+    "क्या", "क्यों", "कैसे", "मतलब", "था", "पहले", "शायद",
+    "என்ன", "ஏன்", "எப்படி", "அர்த்தம்", "முன்பு",
+}
 
 CORRECTION_MARKERS = {
     "nahi", "nahin", "naa", "change", "correct", "instead",
@@ -224,16 +236,28 @@ def extract_correction_slot_hint(text: str) -> str | None:
 def is_affirmative(text: str) -> bool:
     """
     Explicit consent check:
-    Any negative token/phrase overrides affirmation ('Haan ji, nahi book karo' -> False).
+    - Any negative token/phrase ('do not book, yes') overrides affirmation -> False.
+    - Questions ('haan ka matlab kya hai', 'yes?') or meta/past-slot references
+      ('yes was my answer for pickup') are rejected -> False.
+    - Requires a concise, direct affirmative reply (<= 5 tokens).
     """
     norm = normalize_indic(text).lower().strip()
     if not norm:
         return False
     if _has_negative(norm):
         return False
+    if "?" in norm or "？" in norm:
+        return False
+    tokens_list = _tokenise_list(norm)
+    if not tokens_list:
+        return False
+    tokens = set(tokens_list)
+    if tokens & NON_CONSENT_MARKERS:
+        return False
+    if len(tokens_list) > 5:
+        return False
     if norm in AFFIRMATIVE or any(p in norm for p in AFFIRMATIVE_PHRASES):
         return True
-    tokens = _tokenise(norm)
     return bool(tokens & AFFIRMATIVE)
 
 

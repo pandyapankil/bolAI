@@ -15,15 +15,21 @@ _active_sessions: dict[str, DialogueSession] = {}     # session_id -> session
 _silence_timers: dict[str, SilenceTimer] = {}        # session_id -> SilenceTimer
 
 
+def _is_anonymous_phone(phone: Optional[str]) -> bool:
+    clean = (phone or "").strip().lower()
+    return not clean or clean in {"unknown", "anonymous", "private", "restricted", "withheld"}
+
+
 def get_or_start_session(
     caller_phone: str,
     caller_name: Optional[str] = None,
 ) -> tuple[DialogueSession, str, Optional[dict]]:
     """
     Start a new call. Returns (session, opening_reply, dropped_record_or_none).
-    Checks for a live dropped session first.
+    Checks for a live dropped session only when caller identity is non-anonymous.
     """
-    dropped = db.get_dropped_session(caller_phone)
+    is_anon = _is_anonymous_phone(caller_phone)
+    dropped = None if is_anon else db.get_dropped_session(caller_phone)
     result = _engine.start_call(
         caller_phone,
         dropped_session=dropped,
@@ -31,7 +37,7 @@ def get_or_start_session(
     )
     session = result.session
     _active_sessions[session.session_id] = session
-    if dropped:
+    if dropped and not is_anon:
         db.clear_dropped_session(caller_phone)
     return session, result.reply, dropped
 
@@ -84,7 +90,7 @@ def process_silence(session_id: str) -> Optional[TurnResult]:
     if result.callback_record:
         db.save_callback_record(result.callback_record)
     if result.call_ended:
-        if not session.is_task_finished():
+        if not session.is_task_finished() and not _is_anonymous_phone(session.caller_phone):
             db.save_dropped_session(session)
         _end_session(session_id)
     return result
@@ -95,7 +101,7 @@ def process_drop(session_id: str) -> Optional[TurnResult]:
     if not session:
         return None
     result = _engine.process_drop(session)
-    if not session.is_task_finished():
+    if not session.is_task_finished() and not _is_anonymous_phone(session.caller_phone):
         db.save_dropped_session(session)
     _end_session(session_id)
     return result

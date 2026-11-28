@@ -106,6 +106,20 @@ def downsample_24k_to_8k_pcm16(pcm16_24k: bytes) -> bytes:
     return struct.pack(f"<{len(decimated)}h", *decimated)
 
 
+def upsample_8k_to_16k_pcm16(pcm16_8k: bytes) -> bytes:
+    """2:1 linear interpolation from 8kHz telephony PCM16 to 16kHz Gemini Live PCM16."""
+    count = len(pcm16_8k) // 2
+    if count == 0:
+        return b""
+    samples = struct.unpack(f"<{count}h", pcm16_8k[: count * 2])
+    out: list[int] = []
+    for i, s in enumerate(samples):
+        nxt = samples[i + 1] if i + 1 < count else s
+        out.append(s)
+        out.append((s + nxt) // 2)
+    return struct.pack(f"<{len(out)}h", *out)
+
+
 def pcm16_rms(pcm16_bytes: bytes) -> float:
     """Compute RMS energy of signed 16-bit little-endian PCM frames."""
     count = len(pcm16_bytes) // 2
@@ -421,6 +435,7 @@ async def twilio_stream_ws(websocket: WebSocket):
                     on_audio_out=send_twilio_audio,
                     on_turn_result=on_turn_result,
                 )
+                bridge.on_reply_complete = _finish_playback_if_idle
                 connected = await bridge.connect()
                 if not connected:
                     logger.warning("Closing Twilio stream %s: %s", stream_sid, bridge.last_error)
@@ -442,7 +457,7 @@ async def twilio_stream_ws(websocket: WebSocket):
                         if interruption.is_playing:
                             await interruption.interrupt()
                     if bridge and bridge.is_connected and not awaiting_goodbye:
-                        await bridge.send_audio_chunk(pcm16, sample_rate=8000)
+                        await bridge.send_audio_chunk(upsample_8k_to_16k_pcm16(pcm16), sample_rate=16000)
 
             elif event == "mark":
                 mark_name = str(data.get("mark", {}).get("name") or "")
@@ -451,12 +466,7 @@ async def twilio_stream_ws(websocket: WebSocket):
                     continue
                 if mark_name in pending_marks:
                     pending_marks.pop(mark_name, None)
-                    if not pending_marks:
-                        interruption.finish_playback()
-                        if awaiting_goodbye:
-                            goodbye_done_event.set()
-                        elif silence_timer and session_id:
-                            silence_timer.start()
+                    _finish_playback_if_idle()
                 elif not pending_marks and not interruption.is_playing:
                     # Stale or unknown mark after buffer clear; ignore safely.
                     continue

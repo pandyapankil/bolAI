@@ -482,3 +482,40 @@ def test_ride_pickup_slot_correction_and_long_address_word_limit():
     r_long = eng_food.process_turn(sf, long_addr)
     assert sf.sub_step == "confirm_order"
     assert assert_sentences_ok(r_long.reply), f"Exceeded 15 words: {validate_sentences(r_long.reply)}"
+
+
+def test_adversarial_consent_gate_rejects_quoted_question_and_negated_yes():
+    engine = DialogueEngine()
+    for bad_reply in (
+        "do not book, yes",
+        "Yes was my answer for pickup",
+        "haan ka matlab kya hai",
+        "haan?",
+    ):
+        session = _setup_ride_at_confirm(engine)
+        res = engine.process_turn(session, bad_reply)
+        assert not session.booking_committed, f"False positive commit on {bad_reply!r}"
+        assert res.receipt is None, f"Unexpected receipt on {bad_reply!r}"
+
+    # Clear affirmative right after rejection commits cleanly once
+    res_ok = engine.process_turn(session, "Haan")
+    assert session.booking_committed is True
+    assert res_ok.receipt is not None
+
+
+def test_anonymous_calls_do_not_share_drop_resume():
+    db.init_db()
+    db.reset_demo_data()
+
+    s1, _, d1 = sm.get_or_start_session("unknown", caller_name=None)
+    assert d1 is None
+    sm.process_turn(s1.session_id, "Auto book karna hai")
+    sm.process_turn(s1.session_id, "Mandir")
+    assert s1.pickup == "Sai Baba Mandir"
+    sm.process_drop(s1.session_id)
+
+    # Next anonymous call must start completely fresh without inheriting pickup
+    s2, g2, d2 = sm.get_or_start_session("unknown", caller_name=None)
+    assert d2 is None
+    assert s2.pickup is None
+    assert "Sai Baba Mandir" not in g2

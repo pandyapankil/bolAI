@@ -63,7 +63,7 @@ bolAI/
 │   ├── runtime/                 # InterruptionController (<300ms) & SilenceTimer
 │   └── voice/                   # Gemini Live/REST bridge & Twilio Media Stream handler
 ├── frontend/                    # React + Vite simulator & operator dashboard
-├── tests/                       # Pytest suite (55 tests), acceptance suite (106 checks), Playwright E2E
+├── tests/                       # Pytest suite (59 tests), acceptance suite (106 checks), Playwright E2E
 ├── fixtures.json                # Caller personas, landmarks, rides, restaurants, paperwork data
 ├── Dockerfile                   # Multi-stage Vite + FastAPI production image
 └── docker-compose.yml           # Single-command startup on port 3000

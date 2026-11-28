@@ -298,13 +298,17 @@ class GeminiLiveBridge:
         engine: DialogueEngine,
         on_audio_out: Optional[Callable[[bytes], Awaitable[None]]] = None,
         on_turn_result: Optional[Callable[[TurnResult], Awaitable[None]]] = None,
+        on_reply_complete: Optional[Callable[[], None]] = None,
         setup_timeout: float = 5.0,
+        tx_idle_flush_seconds: float = 0.35,
     ):
         self.session = session
         self.engine = engine
         self.on_audio_out = on_audio_out
         self.on_turn_result = on_turn_result
+        self.on_reply_complete = on_reply_complete
         self.setup_timeout = setup_timeout
+        self.tx_idle_flush_seconds = tx_idle_flush_seconds
         self.is_connected = False
         self.last_error: Optional[str] = None
         self._ws = None
@@ -315,6 +319,7 @@ class GeminiLiveBridge:
         # Single caller utterance buffer & reply association
         self._tx_buffer: list[str] = []
         self._tx_lock = asyncio.Lock()
+        self._tx_flush_task: Optional[asyncio.Task] = None
         self._next_reply_id: int = 1
         self._pending_replies: deque[int] = deque()
         self._active_reply_id: Optional[int] = None
@@ -463,7 +468,28 @@ class GeminiLiveBridge:
             await self.on_turn_result(result)
         return result
 
+    def _cancel_tx_flush_timer(self) -> None:
+        if self._tx_flush_task and not self._tx_flush_task.done():
+            self._tx_flush_task.cancel()
+        self._tx_flush_task = None
+
+    def _schedule_tx_flush(self) -> None:
+        self._cancel_tx_flush_timer()
+        delay = self.tx_idle_flush_seconds
+        if delay <= 0:
+            return
+
+        async def _delayed():
+            try:
+                await asyncio.sleep(delay)
+                await self._flush_caller_utterance()
+            except asyncio.CancelledError:
+                return
+
+        self._tx_flush_task = asyncio.create_task(_delayed())
+
     async def _flush_caller_utterance(self) -> None:
+        self._cancel_tx_flush_timer()
         async with self._tx_lock:
             if not self._tx_buffer:
                 return
@@ -479,6 +505,11 @@ class GeminiLiveBridge:
             self._active_reply_id = self._pending_replies.popleft()
         else:
             self._active_reply_id = None
+            if self.on_reply_complete:
+                try:
+                    self.on_reply_complete()
+                except Exception:
+                    pass
 
     async def _receive_loop(self) -> None:
         if self._ws is None:
@@ -547,6 +578,8 @@ class GeminiLiveBridge:
 
                 if should_flush:
                     await self._flush_caller_utterance()
+                elif self._tx_buffer and isinstance(input_tx_obj, dict) and input_tx_obj.get("text"):
+                    self._schedule_tx_flush()
 
         except asyncio.CancelledError:
             if not self._setup_event.is_set():
@@ -563,6 +596,7 @@ class GeminiLiveBridge:
         self.is_connected = False
         self._setup_failed = True
         self._setup_event.set()
+        self._cancel_tx_flush_timer()
         self.cancel_active_reply()
         if self._recv_task and not self._recv_task.done():
             self._recv_task.cancel()

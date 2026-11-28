@@ -387,9 +387,14 @@ export default function App() {
     playBrowserTts()
   }, [ttsEnabled, ttsSupported, status, cloudVoiceEnabled, clearSilenceCountdown, clearAutoListenTimer, startSilenceCountdown, stopAllAudio])
 
+  const activePersonaPhone = selectedPersona.isNew ? customPhone : selectedPersona.phone
   const refreshDashboard = useCallback(() => {
-    api.getDashboard().then(setDashboard).catch(() => {})
-  }, [])
+    api.getDashboard().then(setDashboard).catch(err => {
+      if (err?.status === 403 && activePersonaPhone) {
+        api.getDashboard(activePersonaPhone).then(setDashboard).catch(() => {})
+      }
+    })
+  }, [activePersonaPhone])
 
   useEffect(() => {
     api.getStatus().then(setStatus).catch(() => {})
