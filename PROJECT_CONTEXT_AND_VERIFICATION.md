@@ -1,6 +1,6 @@
-# BolAI — Project Architecture, Verification & Competition Readiness
+# BolAI — Project Architecture, Verification & Submission Brief
 
-> **Purpose:** Technical reference and honest verification record for **BolAI**, a native-language voice agent built for Hindi, Hinglish, and Tamil callers across ride booking, food ordering, and ration-card renewal workflows.
+> **Purpose:** Technical reference and honest verification record for **BolAI**, a native-language voice agent for rides, food orders, and ration-card renewal in Hindi, Hinglish, and Tamil (`SPEC.md`).
 
 ---
 
@@ -11,24 +11,23 @@ Voice interfaces for India's "Next Billion Users" frequently fail in real-world 
 1. **Hallucinated Entities & Pricing:** End-to-end generative LLM pipelines can invent landmarks, fares, or confirmation numbers.
 2. **Noisy / Obscured Audio Loops:** Thick accents, traffic, and TV background noise drop ASR confidence and stall naive bots.
 3. **Cognitive Overload:** Long spoken paragraphs and multi-question IVR trees overwhelm elderly and low-literacy callers.
-4. **Poor Telephony Recovery:** Missing barge-in cutoff, unhandled 5-second silences, and lost state on mid-call network drops.
+4. **Poor Telephony Recovery:** Unbounded silence handling, slow barge-in cancellation, and lost state on mid-call network drops.
 
 ### Hybrid Voice + Deterministic State Architecture
 BolAI separates **Speech I/O (ASR & TTS)** from **Dialogue State & Ground Truth**:
-- **Browser Voice Out of the Box (Zero Keys Required):** [`frontend/src/App.tsx`](file:///home/user/personal/bolAI/frontend/src/App.tsx) integrates browser Web Speech ASR (`SpeechRecognition` / `webkitSpeechRecognition`) and TTS (`window.speechSynthesis`) tuned to `hi-IN`, `ta-IN`, and `en-IN`, with real `speechSynthesis.cancel()` barge-in, character-by-character spoken codes, and an automatic 5-second silence countdown timer after TTS completes.
-- **Optional Cloud Voice & PSTN (`GEMINI_API_KEY` + Twilio):**
-  - [`backend/voice/gemini_live.py`](file:///home/user/personal/bolAI/backend/voice/gemini_live.py) implements both `GeminiLiveBridge` (WebSocket Bidi streaming when `GEMINI_API_KEY` and `websockets` are present) and `transcribe_audio_with_gemini` (`POST /api/voice/transcribe` fallback for `MediaRecorder` audio).
-  - [`backend/voice/twilio_handler.py`](file:///home/user/personal/bolAI/backend/voice/twilio_handler.py) exposes `POST /twilio/voice` (TwiML `<Connect><Stream>`) and `/ws/twilio-stream` using pure-Python G.711 μ-law ↔ PCM16 encoding/decoding and 24 kHz→8 kHz downsampling (Python 3.11–3.14 compatible, zero `audioop` dependency), RMS speech-onset barge-in, 5-second `SilenceTimer`, and Twilio REST SMS delivery.
-- **Pure-Python Dialogue State Machine (`backend/dialogue/`):** All fares, menus, landmarks, driver plates, and confirmation gates are resolved deterministically against [`fixtures.json`](file:///home/user/personal/bolAI/fixtures.json) — never fabricated by a generative model.
+- **Telephony Entrypoint (SPEC §0 Requirement):** [backend/voice/twilio_handler.py](backend/voice/twilio_handler.py) exposes `POST /twilio/voice` (TwiML `<Connect><Stream>`) and `/ws/twilio-stream` using pure-Python G.711 μ-law ↔ PCM16 encoding/decoding and 24 kHz→8 kHz downsampling (Python 3.11–3.14 compatible, zero `audioop` dependency), unique per-chunk playback mark tracking for multi-chunk barge-in (`clear`), post-playback 5-second `SilenceTimer`, bounded goodbye completion before close, and optional HMAC-SHA1 `X-Twilio-Signature` validation (`TWILIO_VALIDATE_SIGNATURE=true`). Real outbound SMS is disabled by default (`ENABLE_REAL_SMS=false`) so receipts go to the on-screen SMS simulator as required by [SPEC.md](SPEC.md).
+- **Gemini Cloud Voice Layer (`GEMINI_API_KEY`):** [backend/voice/gemini_live.py](backend/voice/gemini_live.py) implements `GeminiLiveBridge` (WebSocket `BidiGenerateContent` waiting for `setupComplete` before transmitting, single-utterance `inputTranscription` buffering, reply-scoped outbound audio gating) alongside REST ASR (`transcribe_audio_detailed`) and WAV TTS (`synthesize_speech_with_gemini` / `/api/voice/speak`).
+- **Browser Mic & Simulator UI:** [frontend/src/App.tsx](frontend/src/App.tsx) supports Gemini Cloud ASR/TTS when configured and Web Speech API (`SpeechRecognition` / `speechSynthesis`) in keyless environments, with generation-scoped audio/capture cancellation and an automatic 5-second silence countdown timer.
+- **Pure-Python Dialogue State Machine ([backend/dialogue/](backend/dialogue/engine.py)):** All fares, menus, landmarks, driver plates, confidence/negation gates, and confirmation receipts resolve deterministically against [fixtures.json](fixtures.json) — never invented by an LLM.
 
 ---
 
-## 2. Core Personas & Ground Truth Domain (`fixtures.json`)
+## 2. Core Personas & Ground Truth Domain ([fixtures.json](fixtures.json))
 
 Bounded demo domain in Indirapuram, Ghaziabad:
 1. **Ramesh (`+919810000001`):** 58, Haryanvi Hindi + English words; needs explicit verbal read-back of driver name, spaced license plate, and fare.
 2. **Lakshmi (`+919810000002`):** 67, slow Tamil; mixed Hindi–Tamil opener gets Hindi, explicit switch (`"தமிழில் பேசுங்கள்"`) moves subsequent turns to Tamil without corrupting active slots, and requires separate address and order confirmation turns.
-3. **Vishal (`+919810000003`):** 34, visually impaired, fast Hinglish; triggers vague-pickup resolution (`"Ghar se"`), targeted slot correction (`"Metro nahi, Railway Station"`), and completes within 90 seconds.
+3. **Vishal (`+919810000003`):** 34, visually impaired, fast Hinglish; triggers vague-pickup resolution (`"Ghar se"`), targeted slot correction (`"Metro nahi, Railway Station"`), and concise responses.
 
 Domain fixtures:
 - **Landmarks:** `Sai Baba Mandir` (`"mandir"`), `Sharma ji ki Dukaan` (`"kirana"`), `Rajiv Chowk Metro` (`"metro station"`), `Indira Nagar Gate`, `Railway Station` (`"station"`).
@@ -38,19 +37,20 @@ Domain fixtures:
 
 ---
 
-## 3. Implemented Conversational Guardrails (`SPEC.md` §§2–4)
+## 3. Implemented Conversational Guardrails ([SPEC.md](SPEC.md) §§2–4)
 
 | Rule | Implementation |
 | :--- | :--- |
-| **Opening Register** | Opens with `"Namaste! வணக்கம்!"`; greets known callers by name and asks new callers for theirs. |
+| **Opening Register** | Opens with `"Namaste! வணக்கம்!"`; greets known callers by name and asks new callers for theirs. Unknown PSTN callers without `From` identity are never mapped to Ramesh. |
 | **Language Switching** | Mixed HI+TA opener → Hindi; English inside Hindi → Hindi; `"தமிழில் பேசுங்கள்"` switches to Tamil; `"Hindi mein boliye"` switches back to Hindi. Pure switch requests re-prompt the active step without overwriting slots. |
-| **Respectful Register & Length** | Hindi uses `"aap"` / `"ji"` (no `"tu"` / `"tum"`). Tamil uses polite honorifics (`"நீங்கள்"` / `"-ங்கள்"`). `validate_sentences()` enforces ≤ 15 words per sentence. |
+| **Respectful Register & Length** | Hindi uses `"aap"` / `"ji"` (no `"tu"` / `"tum"`). Tamil uses polite honorifics. `clamp_spoken_sentences()` & `validate_sentences()` enforce ≤ 15 words per sentence, including caller-supplied free-form addresses. |
+| **Explicit Commit Consent & Indic Scripts** | Any negative marker overrides affirmation (`"Haan ji, nahi book karo"`, `"theek hai, cancel"`, `"haan, வேண்டாம்"` never commit). `confidence < 0.7` or `is_obscured=True` re-asks rather than booking/ordering/saving. Unicode NFC tokenization preserves Devanagari & Tamil combining marks. |
 | **Phonetic Read-Back** | Phone & ration card numbers read digit-by-digit (`"4 4 5 5 6 6 7 7"`); plates & references read character-by-character (`"H R 2 6, T K, 4 3 7 1"`, `"R C, 2 0 2 4, 1 2 5 1"`). |
 | **Idempotent Booking & Task Lock** | `booking_committed` / `food_ordered` flags prevent double commits on repeated `"Haan"`. Mid-flow task switches prompt to finish or cancel the active task first. |
-| **Confidence & Ambiguity Ladder** | Confidence `< 0.7` or obscured audio → narrower retry once → two numbered landmarks (`1. Sai Baba Mandir`, `2. Sharma ji ki Dukaan`). Numbered replies (`"1"`, `"1."`, `"option 2"`) resolve immediately without looping. |
-| **Targeted Correction** | `"X nahi, Y"` extracts replacement `Y` for landmarks (`"Metro nahi, Railway Station"`) and rides (`"Auto nahi, Car"`). |
-| **5-Second Silence & Callback** | `SilenceTimer` (server-side WS/Twilio + client 5s countdown) re-prompts once, then writes one `callback_records` row (30m expiry) and saves state. |
-| **Drop & 30-Min Resume** | Incomplete calls persist in SQLite `dropped_call_sessions` for 30 minutes; redial summarizes state and separates resume consent from booking approval. Completed tasks are not re-queued. |
+| **Confidence & Ambiguity Ladder** | Confidence `< 0.7` or obscured audio → narrower retry once → two numbered landmarks (`1. Sai Baba Mandir`, `2. Sharma ji ki Dukaan`). Numbered replies (`"1"`, `"1."`, `"option 2"`) resolve cleanly without looping. |
+| **Targeted Correction** | `"Pickup Mandir nahi, Metro"` updates pickup cleanly without altering destination; `"Metro nahi, Railway Station"` updates destination; `"Auto nahi, Car"` updates ride type. |
+| **5-Second Silence & Callback** | `SilenceTimer` (post-playback in Twilio WS / browser / WS sim) re-prompts once, writes one `callback_records` row (30m expiry) on second silence, and closes after goodbye playback completes or bounded fallback. |
+| **Drop & 30-Min Resume** | Incomplete calls persist in SQLite `dropped_call_sessions` for 30 minutes; redial summarizes state, restores the exact saved sub-step (`add_items`, `confirm_address`, etc.), and separates resume consent from commit approval. |
 
 ---
 
@@ -58,12 +58,12 @@ Domain fixtures:
 
 ```mermaid
 flowchart TD
-    Browser["React Voice & Sim Dashboard (:3000)<br/>Web Speech ASR/TTS + Barge-In + 5s Timer"]
-    Phone["PSTN Caller (Optional Twilio)"]
+    Browser["React Voice & Sim UI (:3000)<br/>Gemini Voice or Web Speech + Local Audio Stop + 5s Timer"]
+    Phone["PSTN Keypad Phone (Twilio Media Streams)"]
 
     subgraph FastAPI ["FastAPI Container (:3000)"]
         SPA["Static Vite SPA (/assets, index.html)"]
-        API["REST & WS API (/api/sim/*, /ws/sim/*, /api/voice/transcribe)"]
+        API["REST & WS API (/api/sim/*, /ws/sim/*, /api/voice/*)"]
         Twilio["Twilio Voice (/twilio/voice, /ws/twilio-stream)"]
     end
 
@@ -74,15 +74,15 @@ flowchart TD
         Hygiene["InterruptionController & SilenceTimer"]
     end
 
-    subgraph OptionalCloud ["Key-Gated Voice Layer"]
-        Gemini["GeminiLiveBridge & REST Transcribe"]
+    subgraph CloudVoice ["Gemini Voice Layer"]
+        Gemini["GeminiLiveBridge (setupComplete + 1-utterance buffer) & REST ASR/TTS"]
     end
 
     DB[("SQLite (data/bolai.db)<br/>receipts, sms_messages, ration_card_drafts,<br/>callback_records, dropped_call_sessions")]
 
     Browser <-->|"/api/* & /ws/sim/*"| API
     Browser -->|"Static UI"| SPA
-    Phone <-->|"mu-law 8kHz"| Twilio
+    Phone <-->|"mu-law 8kHz + marks"| Twilio
     Twilio <-->|"PCM16"| Gemini
     Gemini <-->|"Text turns"| Engine
     API <--> Engine
@@ -94,35 +94,43 @@ flowchart TD
 
 ---
 
-## 5. Verification Status (Verified Locally)
+## 5. Verification Status (Honest Test & Audit Scope)
 
-1. **Automated Test Suite:**
+1. **Automated Offline Test Suite (`55 / 55` passed locally & reproducibly in Python 3.11 clean Docker container):**
    ```bash
-   python3 -m pytest tests/ -v
+   BOLAI_DB_PATH=/tmp/bolai-test.sqlite3 python3 -m pytest -v tests/
    ```
-   **Result: 44 / 44 passed** (no duplicate test wrappers; strict step assertions enforced):
-   - [`tests/test_acceptance_calls.py`](file:///home/user/personal/bolAI/tests/test_acceptance_calls.py): 5 acceptance calls (`test_call_1` .. `test_call_5`), 106 strict step assertions passing (including 2× `<300ms` barge-in verification in Call 4).
-   - [`tests/test_milestone_2.py`](file:///home/user/personal/bolAI/tests/test_milestone_2.py): 5 tests covering repeat/new callers, SQLite roundtrips, real expired-TTL drop exclusion, completed-call drop exclusion, and double-silence callbacks.
-   - [`tests/test_milestone_3.py`](file:///home/user/personal/bolAI/tests/test_milestone_3.py): 7 tests covering `InterruptionController` (`<300ms`), `SilenceTimer`, pure-Python G.711 μ-law ↔ PCM16 round-trip, 24 kHz→8 kHz downsampling & RMS, key-gating, `GeminiLiveBridge` pass-through, and pure-ASGI FastAPI integration (`/api/health`, `/api/status`, `/api/sim/start`, `/api/sim/turn`, `/twilio/voice`).
-   - [`tests/test_rules.py`](file:///home/user/personal/bolAI/tests/test_rules.py): 27 tests covering formatters, exhaustive template validation (`<=15` words/sentence & `<=1` question across all templates and languages), spaced phone normalization, HI/TA language detection & switch-with-entity preservation, food flow confidence recovery & negative item termination, `"1"` obscured-pickup resolution, `"Auto nahi, Car"` correction, `"2 thali"` quantity tracking, mid-flow task-switch guard, paperwork field editing on `"Nahi"`, and idempotency.
-2. **Frontend Build:** `npm run build` in `frontend/` compiles TypeScript + Vite bundle cleanly (`dist/assets/`).
+   - [tests/test_acceptance_calls.py](tests/test_acceptance_calls.py): **5 scenario tests** (`test_call_1` .. `test_call_5`, **106 assertions**) exercising the dialogue engine in text mode. Call 3 measures scripted text execution runtime rather than live PSTN audio, and Call 4 measures local `InterruptionController` callback invocation latency rather than audible media stoppage.
+   - [tests/test_milestone_2.py](tests/test_milestone_2.py): **5 tests** for repeat/new caller detection, SQLite roundtrips, real expired-TTL drop exclusion, completed-call drop exclusion, and double-silence callback record creation.
+   - [tests/test_milestone_3.py](tests/test_milestone_3.py): **13 tests** using test doubles & offline mocks for `InterruptionController` callback latency, `SilenceTimer` 50 ms scheduling check, G.711 μ-law ↔ PCM16 round-trip, 24 kHz→8 kHz downsampling, key gating, mocked `/api/voice/speak` WAV synthesis & malformed REST ASR safety, mocked `GeminiLiveBridge` `setupComplete` handshake & straddling transcript buffering, mocked Twilio 2-chunk mark barge-in & goodbye close lifecycle, and `ENABLE_REAL_SMS=false` / HMAC-SHA1 signature / `ADMIN_API_TOKEN` checks.
+   - [tests/test_rules.py](tests/test_rules.py): **32 tests** covering formatters, exhaustive template word/question validation, consent rejection matrices (mixed negation, low confidence, obscured audio), Devanagari & Tamil end-to-end flows, exact SQLite food-resume sub-step preservation, pickup slot correction, and >15-word free-form address clamping.
+2. **Frontend Build:** `npm --prefix frontend run build` compiles TypeScript + Vite bundle cleanly into `frontend/dist/`.
+3. **Unverified Live Surface:** Live PSTN keypad-phone dialing through Twilio, end-to-end acoustic `<300ms` barge-in measurement, and 90-second timed live telephony completion require provisioning Twilio credentials, a public `wss://` domain, and an Indian mobile test call.
 
 ---
 
-## 6. How to Run Locally or via Docker
+## 6. Clean Build, Operator Provisioning & Reproduction
 
-### Docker (Zero Keys Required for Browser Voice & Simulator)
+### Local / Container Run
 ```bash
-cd /home/user/personal/bolAI
+# 1. Configure environment (optional for local browser sim; required for Gemini / Twilio)
+cp .env.example .env
+# Edit .env with GEMINI_API_KEY, TWILIO_* creds, PUBLIC_BASE_URL=https://<your-domain>,
+# TWILIO_VALIDATE_SIGNATURE=true, ADMIN_API_TOKEN=<secret>, ENABLE_REAL_SMS=false
+
+# 2. Build & run with Docker Compose
 docker compose up --build -d
-# Open http://localhost:3000 (use Chrome/Edge for Web Speech mic + TTS)
+# Open http://localhost:3000
 ```
 
-### Local Development
+### Reproducible Clean-Checkout Test (Keyless Python 3.11 Container)
 ```bash
-# Terminal 1: API
-uvicorn backend.main:app --host 0.0.0.0 --port 3000
-
-# Terminal 2: Tests
-python3 -m pytest tests/ -v
+audit_dir=$(mktemp -d)
+git ls-files -z | tar -cf - --null -T - | tar -xf - -C "$audit_dir"
+docker build -t bolai-audit "$audit_dir"
+docker run --rm \
+  --mount "type=bind,src=$audit_dir/tests,dst=/app/tests,readonly" \
+  -e BOLAI_DB_PATH=/tmp/bolai-audit.sqlite3 \
+  -e PYTHONDONTWRITEBYTECODE=1 bolai-audit \
+  sh -c 'pip -q install pytest==8.3.5 && python -m pytest -q -p no:cacheprovider tests'
 ```

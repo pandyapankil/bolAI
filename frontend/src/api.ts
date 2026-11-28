@@ -3,6 +3,7 @@ const BASE = ''
 export interface StatusResponse {
   gemini_configured: boolean
   twilio_configured: boolean
+  enable_real_sms?: boolean
   mode: string
   banner_text: string
   callers: Array<{ name: string; phone: string; language: string }>
@@ -80,20 +81,21 @@ export const api = {
       body: JSON.stringify({ session_id }),
     }).then(r => r.json()),
 
-  transcribeAudio: async (blob: Blob, language: string): Promise<{ text: string; confidence?: number; is_obscured?: boolean }> => {
+  transcribeAudio: async (blob: Blob, language: string, signal?: AbortSignal): Promise<{ text: string; confidence?: number; is_obscured?: boolean }> => {
     const fd = new FormData()
     fd.append('audio', blob, 'utterance.webm')
     fd.append('language', language)
-    const res = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: fd })
+    const res = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: fd, signal })
     if (!res.ok) throw new Error('Transcription failed')
     return res.json()
   },
 
-  speakText: async (text: string, language: string): Promise<Blob> => {
+  speakText: async (text: string, language: string, signal?: AbortSignal): Promise<Blob> => {
     const res = await fetch(`${BASE}/api/voice/speak`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, language }),
+      signal,
     })
     if (!res.ok) throw new Error('Speech synthesis failed')
     return res.blob()

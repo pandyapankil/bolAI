@@ -1,26 +1,30 @@
 """
-Milestone 3 & HTTP API integration test suite:
-- Pure ASGI FastAPI endpoint tests (/api/health, /api/status, /api/sim/*, /twilio/voice, /api/voice/transcribe)
+Milestone 3 & HTTP/WS Voice Integration Test Suite (100% offline-deterministic):
+- Pure ASGI FastAPI endpoint tests (/api/health, /api/status, /api/sim/*, /twilio/voice, /api/voice/*)
 - Pure-Python G.711 mu-law -> PCM16 & RMS (zero audioop dependency)
 - InterruptionController (<300ms cutoff)
 - SilenceTimer (auto-firing timer)
-- Graceful key gating + GeminiLiveBridge pass-through
+- Offline-mocked Gemini REST ASR/TTS + GeminiLiveBridge WebSocket handshake & buffering contract
+- Twilio Media Stream multi-chunk barge-in, late marks, post-playback silence, & goodbye lifecycle
+- Deployment isolation: ENABLE_REAL_SMS=false, Twilio HMAC-SHA1 verification, size/admin guards
 """
 from __future__ import annotations
 import sys
 import os
 import time
 import json
+import base64
 import asyncio
+import struct
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from backend.main import app
 from backend.runtime.audio_hygiene import InterruptionController, SilenceTimer
-from backend.voice.gemini_live import GeminiLiveBridge
-from backend.voice.twilio_handler import mulaw_to_pcm16, pcm16_to_mulaw, downsample_24k_to_8k_pcm16, pcm16_rms
+from backend.voice import gemini_live as gl
+from backend.voice import twilio_handler as th
 from backend.dialogue.engine import DialogueEngine
-from backend import config
+from backend import config, db, session_manager as sm
 
 
 async def _asgi_request(method: str, path: str, body: bytes = b"", headers: list[tuple[bytes, bytes]] | None = None):
@@ -112,10 +116,10 @@ def test_silence_timer_fires_after_duration():
 
 
 def test_mulaw_decode_and_rms_pure_python():
-    silent_pcm = mulaw_to_pcm16(bytes([0xFF] * 80))
-    loud_pcm = mulaw_to_pcm16(bytes([0x80, 0x00] * 40))
-    assert pcm16_rms(silent_pcm) == 0.0
-    assert pcm16_rms(loud_pcm) > 10000.0
+    silent_pcm = th.mulaw_to_pcm16(bytes([0xFF] * 80))
+    loud_pcm = th.mulaw_to_pcm16(bytes([0x80, 0x00] * 40))
+    assert th.pcm16_rms(silent_pcm) == 0.0
+    assert th.pcm16_rms(loud_pcm) > 10000.0
 
 
 def test_graceful_key_gating():
@@ -131,7 +135,7 @@ def test_graceful_key_gating():
 def test_gemini_live_bridge_grounding():
     engine = DialogueEngine()
     session = engine.start_call("+919810000001").session
-    bridge = GeminiLiveBridge(session, engine)
+    bridge = gl.GeminiLiveBridge(session, engine)
     r1 = asyncio.run(bridge.handle_transcription("Auto book karna hai"))
     assert session.active_flow == "ride_flow"
     assert any(term in r1.reply.lower() for term in ["sawaar", "kahan", "pickup"])
@@ -143,6 +147,7 @@ def test_fastapi_endpoints_and_twilio_twiml():
 
     s, _, st = _json_req("GET", "/api/status")
     assert s == 200 and len(st["callers"]) == 3
+    assert st["enable_real_sms"] is False
 
     _json_req("POST", "/api/reset")
 
@@ -162,34 +167,110 @@ def test_fastapi_endpoints_and_twilio_twiml():
     assert "<Stream url=" in tw_text
     assert "/ws/twilio-stream" in tw_text
 
+
 def test_pcm16_mulaw_roundtrip_and_downsample():
-    import struct
     samples_24k = [int(12000 * ((i % 20) / 10.0 - 1.0)) for i in range(60)]
     pcm24k = struct.pack(f"<{len(samples_24k)}h", *samples_24k)
-    pcm8k = downsample_24k_to_8k_pcm16(pcm24k)
+    pcm8k = th.downsample_24k_to_8k_pcm16(pcm24k)
     assert len(pcm8k) == (len(samples_24k) // 3) * 2
-    mulaw = pcm16_to_mulaw(pcm8k)
+    mulaw = th.pcm16_to_mulaw(pcm8k)
     assert len(mulaw) == len(pcm8k) // 2
-    decoded = mulaw_to_pcm16(mulaw)
+    decoded = th.mulaw_to_pcm16(mulaw)
     assert len(decoded) == len(pcm8k)
-    assert pcm16_rms(decoded) > 2000.0
+    assert th.pcm16_rms(decoded) > 2000.0
 
-def test_voice_speak_key_gating_and_wav_header():
-    from backend.voice.gemini_live import pcm16_to_wav
-    wav = pcm16_to_wav(b"\x00\x00" * 10, sample_rate=24000)
+
+def test_voice_speak_key_gating_and_wav_header_offline(monkeypatch):
+    wav = gl.pcm16_to_wav(b"\x00\x00" * 10, sample_rate=24000)
     assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE"
 
     body = json.dumps({"text": "Namaste", "language": "hi"}).encode("utf-8")
-    status, hdrs, resp_body = asyncio.run(
+
+    # 1. Keyless mode -> 503
+    monkeypatch.setattr(config, "GEMINI_CONFIGURED", False)
+    status_no_key, _, body_no_key = asyncio.run(
         _asgi_request("POST", "/api/voice/speak", body, [(b"content-type", b"application/json")])
     )
-    if not config.GEMINI_CONFIGURED:
-        assert status == 503
-        assert "GEMINI_API_KEY" in json.loads(resp_body.decode("utf-8"))["detail"]
-    else:
-        assert status == 200
-        assert "audio/wav" in hdrs.get("content-type", "")
-        assert resp_body[:4] == b"RIFF" and resp_body[8:12] == b"WAVE" 
+    assert status_no_key == 503
+    assert "GEMINI_API_KEY" in json.loads(body_no_key.decode("utf-8"))["detail"]
+
+    # 2. Mocked configured mode -> offline 200 WAV (no network call)
+    fake_pcm = b"\x01\x02" * 24
+    fake_resp = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "inlineData": {
+                                "mimeType": "audio/pcm",
+                                "data": base64.b64encode(fake_pcm).decode("ascii"),
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    monkeypatch.setattr(config, "GEMINI_CONFIGURED", True)
+    monkeypatch.setattr(gl, "GEMINI_CONFIGURED", True)
+    monkeypatch.setattr(gl, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(gl, "_post_gemini_json", lambda model, payload, timeout=20: fake_resp)
+
+    status_ok, hdrs_ok, resp_ok = asyncio.run(
+        _asgi_request("POST", "/api/voice/speak", body, [(b"content-type", b"application/json")])
+    )
+    assert status_ok == 200
+    assert "audio/wav" in hdrs_ok.get("content-type", "")
+    assert resp_ok[:4] == b"RIFF" and resp_ok[8:12] == b"WAVE"
+
+    # 3. Validation guards
+    st_empty, _, _ = asyncio.run(
+        _asgi_request("POST", "/api/voice/speak", b'{"text":"  "}', [(b"content-type", b"application/json")])
+    )
+    assert st_empty == 400
+    st_big, _, _ = asyncio.run(
+        _asgi_request(
+            "POST",
+            "/api/voice/speak",
+            json.dumps({"text": "a" * 1005}).encode("utf-8"),
+            [(b"content-type", b"application/json")],
+        )
+    )
+    assert st_big == 413
+
+
+def test_rest_asr_malformed_json_does_not_commit(monkeypatch):
+    monkeypatch.setattr(gl, "GEMINI_CONFIGURED", True)
+    monkeypatch.setattr(gl, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        gl,
+        "_post_gemini_json",
+        lambda model, payload, timeout=15: {
+            "candidates": [{"content": {"parts": [{"text": "Haan"}]}}]
+        },
+    )
+
+    asr = asyncio.run(gl.transcribe_audio_detailed(b"fake-audio", "audio/webm", "hi"))
+    assert asr is not None
+    assert asr["text"] == "Haan"
+    assert asr["confidence"] < 0.7
+    assert asr["is_obscured"] is True
+
+    engine = DialogueEngine()
+    session = engine.start_call("+919810000001").session
+    engine.process_turn(session, "Auto book karna hai")
+    engine.process_turn(session, "Mandir")
+    engine.process_turn(session, "Railway Station")
+    engine.process_turn(session, "Auto")
+    res = engine.process_turn(
+        session,
+        asr["text"],
+        confidence=asr["confidence"],
+        is_obscured=asr["is_obscured"],
+    )
+    assert not session.booking_committed
+    assert res.receipt is None
 
 
 def test_twilio_twiml_respects_forwarded_https_and_from_param():
@@ -209,3 +290,306 @@ def test_twilio_twiml_respects_forwarded_https_and_from_param():
     assert tw_status == 200
     assert "wss://demo.example.com/ws/twilio-stream" in tw_text
     assert 'name="from" value="+919810000002"' in tw_text
+
+
+def test_gemini_live_bridge_handshake_buffering_and_audio_scoping(monkeypatch):
+    class FakeWs:
+        def __init__(self, incoming_queue: asyncio.Queue):
+            self.sent: list[dict] = []
+            self.incoming = incoming_queue
+            self.closed = False
+
+        async def send(self, raw: str):
+            self.sent.append(json.loads(raw))
+
+        async def close(self):
+            self.closed = True
+            await self.incoming.put(None)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.incoming.get()
+            if item is None:
+                raise StopAsyncIteration
+            return json.dumps(item)
+
+    async def run():
+        q: asyncio.Queue = asyncio.Queue()
+        fake_ws = FakeWs(q)
+
+        class FakeWsModule:
+            @staticmethod
+            async def connect(url, max_size=None):
+                return fake_ws
+
+        monkeypatch.setattr(gl, "websockets", FakeWsModule)
+        monkeypatch.setattr(gl, "GEMINI_CONFIGURED", True)
+        monkeypatch.setattr(gl, "GEMINI_API_KEY", "test-key")
+
+        engine = DialogueEngine()
+        session = engine.start_call("+919810000001").session
+        forwarded_audio: list[bytes] = []
+        turn_results = []
+
+        async def on_audio(data: bytes):
+            forwarded_audio.append(data)
+
+        async def on_turn(res):
+            turn_results.append(res)
+
+        bridge = gl.GeminiLiveBridge(
+            session,
+            engine,
+            on_audio_out=on_audio,
+            on_turn_result=on_turn,
+            setup_timeout=0.5,
+        )
+
+        # 1. Connect waits for setupComplete BEFORE marking connected
+        connect_task = asyncio.create_task(bridge.connect())
+        await asyncio.sleep(0.02)
+        assert not connect_task.done()
+        assert bridge.is_connected is False
+        assert len(fake_ws.sent) == 1 and "setup" in fake_ws.sent[0]
+
+        await q.put({"setupComplete": {}})
+        ok = await connect_task
+        assert ok is True
+        assert bridge.is_connected is True
+
+        # 2. Unsolicited model audio WITHOUT active reply is dropped
+        unsolicited = base64.b64encode(b"unsolicited-pcm").decode("ascii")
+        await q.put({"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": unsolicited}}]}}})
+        await asyncio.sleep(0.02)
+        assert forwarded_audio == []
+
+        # 3. Greeting reply associates audio and straddling fragments around model turnComplete
+        await bridge.speak_text("Namaste Ramesh ji")
+        greeting_audio = base64.b64encode(b"greeting-pcm").decode("ascii")
+        await q.put({
+            "serverContent": {
+                "modelTurn": {"parts": [{"inlineData": {"data": greeting_audio}}]},
+                "inputTranscription": {"text": "Auto book", "finished": False},
+                "turnComplete": True,
+            }
+        })
+        await asyncio.sleep(0.02)
+        # Greeting audio forwarded; caller utterance NOT prematurely flushed on greeting's turnComplete!
+        assert forwarded_audio == [b"greeting-pcm"]
+        assert len(turn_results) == 0
+
+        await q.put({
+            "serverContent": {
+                "inputTranscription": {"text": "karna hai", "finished": True},
+            }
+        })
+        await asyncio.sleep(0.03)
+        # Single combined caller turn processed cleanly
+        assert len(turn_results) == 1
+        assert session.active_flow == "ride_flow"
+        await bridge.close()
+
+        # 4. Failed setup timeout returns False cleanly
+        q2: asyncio.Queue = asyncio.Queue()
+        fake_ws2 = FakeWs(q2)
+
+        class FakeWsTimeoutModule:
+            @staticmethod
+            async def connect(url, max_size=None):
+                return fake_ws2
+
+        monkeypatch.setattr(gl, "websockets", FakeWsTimeoutModule)
+        bridge2 = gl.GeminiLiveBridge(session, engine, setup_timeout=0.05)
+        ok2 = await bridge2.connect()
+        assert ok2 is False
+        assert bridge2.is_connected is False
+        assert bridge2.last_error and "timed out" in bridge2.last_error.lower()
+
+    asyncio.run(run())
+
+
+def test_twilio_stream_multi_chunk_barge_in_silence_and_goodbye(monkeypatch):
+    db.init_db()
+    db.reset_demo_data()
+
+    class FakeTwilioWs:
+        def __init__(self, events: list[dict]):
+            self._queue: asyncio.Queue = asyncio.Queue()
+            for ev in events:
+                self._queue.put_nowait(json.dumps(ev))
+            self.sent: list[dict] = []
+            self.closed = False
+            self.close_code: int | None = None
+            self.headers = {}
+            self.query_params = {}
+
+        async def accept(self):
+            return None
+
+        async def send_json(self, obj: dict):
+            self.sent.append(obj)
+
+        async def receive_text(self) -> str:
+            item = await self._queue.get()
+            if item is None:
+                from fastapi import WebSocketDisconnect
+                raise WebSocketDisconnect()
+            return item
+
+        async def close(self, code: int = 1000):
+            self.closed = True
+            self.close_code = code
+            await self._queue.put(None)
+
+    class FakeBridge:
+        def __init__(self, session, engine, on_audio_out=None, on_turn_result=None):
+            self.session = session
+            self.engine = engine
+            self.on_audio_out = on_audio_out
+            self.on_turn_result = on_turn_result
+            self.is_connected = False
+            self.last_error = None
+            self.spoken: list[str] = []
+            self.canceled = False
+            self._active_reply_id = None
+
+        async def connect(self) -> bool:
+            self.is_connected = True
+            return True
+
+        async def speak_text(self, text: str):
+            self.canceled = False
+            self.spoken.append(text)
+            if self.on_audio_out:
+                pcm_chunk = b"\x00\x10" * 60
+                await self.on_audio_out(pcm_chunk)
+                if len(self.spoken) == 1:
+                    # First turn emits 2 chunks to test multi-chunk barge-in!
+                    await self.on_audio_out(pcm_chunk)
+            return len(self.spoken)
+
+        async def send_audio_chunk(self, pcm16: bytes, sample_rate: int = 8000):
+            return None
+
+        def cancel_active_reply(self):
+            self.canceled = True
+
+        async def close(self):
+            self.is_connected = False
+
+    timers_created: list[SilenceTimer] = []
+
+    class FastSilenceTimer(SilenceTimer):
+        def __init__(self, timeout_seconds: float, on_timeout):
+            super().__init__(timeout_seconds=0.05, on_timeout=on_timeout)
+            timers_created.append(self)
+
+    monkeypatch.setattr(th, "GeminiLiveBridge", FakeBridge)
+    monkeypatch.setattr(th, "SilenceTimer", FastSilenceTimer)
+    monkeypatch.setattr(th, "GOODBYE_PLAYBACK_TIMEOUT_SECONDS", 0.08)
+
+    async def run():
+        loud_b64 = base64.b64encode(bytes([0x80, 0x00] * 40)).decode("ascii")
+        ws = FakeTwilioWs([])
+        task = asyncio.create_task(th.twilio_stream_ws(ws))
+
+        # Start event WITHOUT 'from' -> must NOT default to Ramesh!
+        await ws._queue.put(json.dumps({
+            "event": "start",
+            "start": {"streamSid": "ST123", "customParameters": {}},
+        }))
+        await asyncio.sleep(0.03)
+
+        # Verify caller is NOT Ramesh (+919810000001) and 2 unique marks were sent
+        marks = [m["mark"]["name"] for m in ws.sent if m.get("event") == "mark"]
+        assert len(marks) == 2
+        assert len(set(marks)) == 2
+        assert timers_created[0]._timer_task is None  # silence timer NOT started before playback ends!
+
+        # Ack mark 1 -> still playing chunk 2 -> inject loud audio -> must send 'clear'
+        await ws._queue.put(json.dumps({"event": "mark", "mark": {"name": marks[0]}}))
+        await ws._queue.put(json.dumps({"event": "media", "media": {"payload": loud_b64}}))
+        await asyncio.sleep(0.03)
+        clears = [m for m in ws.sent if m.get("event") == "clear"]
+        assert len(clears) >= 1
+
+        # Late mark 2 arrives after clear -> ignored safely, no crash or spurious silence timer
+        await ws._queue.put(json.dumps({"event": "mark", "mark": {"name": marks[1]}}))
+        await asyncio.sleep(0.03)
+
+        # Trigger prompt + mark completion -> silence timer fires twice -> goodbye plays -> closes
+        # Simulate new mark round-trip via first silence -> reprompt -> mark -> second silence -> goodbye -> close
+        # Kick off silence timer explicitly as if post-turn playback finished:
+        timers_created[0].start()
+        await asyncio.sleep(0.08)  # 1st timeout fires -> reprompt sends 3rd mark
+        marks_after_1st = [m["mark"]["name"] for m in ws.sent if m.get("event") == "mark"]
+        assert len(marks_after_1st) == 3
+        await ws._queue.put(json.dumps({"event": "mark", "mark": {"name": marks_after_1st[2]}}))
+        await asyncio.sleep(0.18)  # 2nd timeout fires -> goodbye speaks + bounded close
+
+        assert ws.closed is True
+        cbs = db.get_callback_records()
+        assert len(cbs) == 1
+        assert cbs[0]["caller_phone"] != "+919810000001"
+        await task
+
+    asyncio.run(run())
+
+
+def test_real_sms_disabled_and_twilio_signature_and_admin_guard(monkeypatch):
+    # 1. Even if TWILIO_CONFIGURED=True, ENABLE_REAL_SMS=False blocks send_twilio_sms
+    monkeypatch.setattr(config, "TWILIO_CONFIGURED", True)
+    monkeypatch.setattr(config, "ENABLE_REAL_SMS", False)
+    assert th.send_twilio_sms("+919810000001", "hello") is False
+
+    # 2. Signature verification when enabled
+    monkeypatch.setattr(config, "TWILIO_VALIDATE_SIGNATURE", True)
+    monkeypatch.setattr(config, "TWILIO_AUTH_TOKEN", "secret-token")
+
+    st_bad, _, _ = asyncio.run(
+        _asgi_request(
+            "POST",
+            "/twilio/voice",
+            body=b"From=%2B919810000001",
+            headers=[
+                (b"host", b"example.com"),
+                (b"x-forwarded-proto", b"https"),
+                (b"content-type", b"application/x-www-form-urlencoded"),
+                (b"x-twilio-signature", b"wrong-sig"),
+            ],
+        )
+    )
+    assert st_bad == 403
+
+    valid_sig = th.compute_twilio_signature(
+        "https://example.com/twilio/voice",
+        {"From": "+919810000001"},
+        "secret-token",
+    )
+    st_ok, _, _ = asyncio.run(
+        _asgi_request(
+            "POST",
+            "/twilio/voice",
+            body=b"From=%2B919810000001",
+            headers=[
+                (b"host", b"example.com"),
+                (b"x-forwarded-proto", b"https"),
+                (b"content-type", b"application/x-www-form-urlencoded"),
+                (b"x-twilio-signature", valid_sig.encode("ascii")),
+            ],
+        )
+    )
+    assert st_ok == 200
+
+    # 3. Admin token guards /api/reset and global /api/dashboard
+    monkeypatch.setattr(config, "ADMIN_API_TOKEN", "adm-123")
+    st_rst_deny, _, _ = asyncio.run(_asgi_request("POST", "/api/reset"))
+    assert st_rst_deny == 403
+    st_dash_deny, _, _ = asyncio.run(_asgi_request("GET", "/api/dashboard"))
+    assert st_dash_deny == 403
+    st_rst_ok, _, _ = asyncio.run(
+        _asgi_request("POST", "/api/reset", headers=[(b"x-admin-token", b"adm-123")])
+    )
+    assert st_rst_ok == 200

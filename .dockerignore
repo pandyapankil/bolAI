@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+frontend/node_modules
+frontend/dist
+data/*.db
+data/*.db-journal
+data/*.sqlite*
+__pycache__
+*.pyc
+.pytest_cache
+tests.xml
+HACKATHON_REAUDIT.md

@@ -7,11 +7,19 @@ services:
       - bolai_data:/app/data
     environment:
       - BOLAI_DB_PATH=/app/data/bolai.db
-      # Optional voice/PSTN keys — app works fully without these
+      # Gemini Voice ASR / TTS / Live models
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - GEMINI_TTS_MODEL=${GEMINI_TTS_MODEL:-gemini-2.5-flash-preview-tts}
+      - GEMINI_LIVE_MODEL=${GEMINI_LIVE_MODEL:-models/gemini-2.5-flash-native-audio-preview-12-2025}
+      # Twilio PSTN & SMS safety flags
       - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
       - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
       - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
+      - ENABLE_REAL_SMS=${ENABLE_REAL_SMS:-false}
+      - TWILIO_VALIDATE_SIGNATURE=${TWILIO_VALIDATE_SIGNATURE:-false}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - ADMIN_API_TOKEN=${ADMIN_API_TOKEN:-}
     restart: unless-stopped
 
 volumes:

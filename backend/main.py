@@ -2,27 +2,35 @@
 FastAPI application — HTTP JSON API + WebSocket text/voice sim + Twilio voice + static SPA mount.
 """
 from __future__ import annotations
-import os
+from collections import defaultdict, deque
+import hmac
 import json
+import os
 import time
 from typing import Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from .config import GEMINI_CONFIGURED, TWILIO_CONFIGURED, MODE, BANNER_TEXT
+from . import config
 from . import db
 from . import session_manager as sm
-from .dialogue.fixtures_loader import all_callers
+from .dialogue.fixtures_loader import all_callers, normalize_phone
 from .voice.twilio_handler import router as twilio_router, send_twilio_sms
 from .voice.gemini_live import transcribe_audio_detailed, synthesize_speech_with_gemini
 
 # ---------------------------------------------------------------------------
-# App setup
+# App setup & Cloud Endpoint Limits
 # ---------------------------------------------------------------------------
+
+MAX_VOICE_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_SPEAK_TEXT_CHARS = 1000
+VOICE_RATE_LIMIT_MAX = 30
+VOICE_RATE_LIMIT_WINDOW_SEC = 60.0
+_voice_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 
 app = FastAPI(title="BolAI Voice Agent", version="1.0.0")
 
@@ -38,6 +46,30 @@ app.include_router(twilio_router)
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "../frontend/dist")
 
 
+def _check_admin_token(request: Request) -> bool:
+    expected = config.ADMIN_API_TOKEN
+    if not expected:
+        return True
+    token = request.headers.get("x-admin-token") or ""
+    if not token:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+    return bool(token) and hmac.compare_digest(token, expected)
+
+
+def _enforce_voice_rate_limit(request: Request) -> None:
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    bucket = _voice_rate_buckets[client_ip]
+    cutoff = now - VOICE_RATE_LIMIT_WINDOW_SEC
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= VOICE_RATE_LIMIT_MAX:
+        raise HTTPException(status_code=429, detail="Voice API rate limit exceeded")
+    bucket.append(now)
+
+
 @app.on_event("startup")
 async def startup():
     db.init_db()
@@ -50,10 +82,11 @@ async def startup():
 @app.get("/api/status")
 def api_status():
     return {
-        "gemini_configured": GEMINI_CONFIGURED,
-        "twilio_configured": TWILIO_CONFIGURED,
-        "mode": MODE,
-        "banner_text": BANNER_TEXT,
+        "gemini_configured": config.GEMINI_CONFIGURED,
+        "twilio_configured": config.TWILIO_CONFIGURED,
+        "enable_real_sms": config.ENABLE_REAL_SMS,
+        "mode": config.MODE,
+        "banner_text": config.BANNER_TEXT,
         "callers": [
             {"name": c.name, "phone": c.phone, "language": c.lang_code}
             for c in all_callers()
@@ -62,9 +95,23 @@ def api_status():
 
 
 @app.get("/api/dashboard")
-def api_dashboard():
+def api_dashboard(request: Request, phone: Optional[str] = None):
+    has_admin = _check_admin_token(request)
+    if config.ADMIN_API_TOKEN and not has_admin and not phone:
+        raise HTTPException(status_code=403, detail="Admin token or caller phone filter required")
+
     data = db.get_dashboard_data()
-    data["active_sessions"] = sm.get_all_sessions()
+    sessions = sm.get_all_sessions()
+    if phone:
+        norm = normalize_phone(phone)
+        data["receipts"] = [r for r in data["receipts"] if r.get("caller_phone") == norm]
+        data["sms_by_caller"] = {
+            k: v for k, v in data["sms_by_caller"].items() if k == norm
+        }
+        data["ration_drafts"] = [d for d in data["ration_drafts"] if d.get("caller_phone") == norm]
+        data["callbacks"] = [c for c in data["callbacks"] if c.get("caller_phone") == norm]
+        sessions = [s for s in sessions if s.get("caller_phone") == norm]
+    data["active_sessions"] = sessions
     return data
 
 
@@ -104,7 +151,7 @@ def api_sim_turn(req: TurnRequest):
     )
     if result is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    if result.sms and TWILIO_CONFIGURED:
+    if result.sms and config.TWILIO_CONFIGURED and config.ENABLE_REAL_SMS:
         send_twilio_sms(result.session.caller_phone, result.sms)
     return {
         "reply": result.reply,
@@ -118,6 +165,7 @@ def api_sim_turn(req: TurnRequest):
 
 @app.post("/api/voice/transcribe")
 async def api_voice_transcribe(
+    request: Request,
     audio: UploadFile = File(...),
     language: str = Form("hi"),
 ):
@@ -125,12 +173,17 @@ async def api_voice_transcribe(
     Key-gated Gemini audio transcription fallback for browser MediaRecorder.
     Browser Web Speech API handles zero-key voice directly on the client.
     """
-    if not GEMINI_CONFIGURED:
+    if not config.GEMINI_CONFIGURED:
         raise HTTPException(
             status_code=503,
             detail="GEMINI_API_KEY not configured — use browser speech recognition or set GEMINI_API_KEY",
         )
-    audio_bytes = await audio.read()
+    _enforce_voice_rate_limit(request)
+    audio_bytes = await audio.read(MAX_VOICE_UPLOAD_BYTES + 1)
+    if len(audio_bytes) > MAX_VOICE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio upload exceeds 5 MB limit")
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio upload")
     res = await transcribe_audio_detailed(
         audio_bytes,
         mime_type=audio.content_type or "audio/webm",
@@ -147,13 +200,18 @@ class SpeakRequest(BaseModel):
 
 
 @app.post("/api/voice/speak")
-async def api_voice_speak(req: SpeakRequest):
+async def api_voice_speak(request: Request, req: SpeakRequest):
     """Key-gated Gemini native audio TTS endpoint returning WAV audio bytes."""
-    if not GEMINI_CONFIGURED:
+    if not config.GEMINI_CONFIGURED:
         raise HTTPException(
             status_code=503,
             detail="GEMINI_API_KEY not configured — use browser speech synthesis or set GEMINI_API_KEY",
         )
+    _enforce_voice_rate_limit(request)
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Text must not be empty")
+    if len(req.text) > MAX_SPEAK_TEXT_CHARS:
+        raise HTTPException(status_code=413, detail="Text exceeds 1000 character limit")
     wav_bytes = await synthesize_speech_with_gemini(req.text, language_hint=req.language)
     if not wav_bytes:
         raise HTTPException(status_code=502, detail="Gemini TTS failed")
@@ -198,7 +256,9 @@ def api_sim_interrupt(req: SessionRequest):
 
 
 @app.post("/api/reset")
-def api_reset():
+def api_reset(request: Request):
+    if not _check_admin_token(request):
+        raise HTTPException(status_code=403, detail="Admin token required")
     db.reset_demo_data()
     for sid in list(sm._active_sessions.keys()):
         sm._end_session(sid)

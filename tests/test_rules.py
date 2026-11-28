@@ -8,11 +8,17 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from backend.dialogue.engine import DialogueEngine
-from backend.dialogue.formatter import digits_spaced, chars_spaced, validate_sentences
+from backend.dialogue.formatter import (
+    digits_spaced,
+    chars_spaced,
+    validate_sentences,
+    assert_sentences_ok,
+)
 from backend.dialogue.language import detect_language, is_explicit_tamil_switch
 from backend.dialogue.fixtures_loader import resolve_ride, resolve_landmark
 from backend.dialogue import nlu
 from backend.dialogue import templates as T
+from backend import db, session_manager as sm
 
 
 def test_digits_spaced():
@@ -107,6 +113,10 @@ def test_correction_negation_resolves_replacement():
 
 def test_nlu_short_affirmative_and_numbered_punctuation():
     assert nlu.is_affirmative("haanji")
+    assert nlu.is_affirmative("हाँ")
+    assert not nlu.is_affirmative("Haan ji, nahi book karo")
+    assert not nlu.is_affirmative("theek hai, cancel")
+    assert not nlu.is_affirmative("haan, வேண்டாம்")
     assert nlu.parse_numbered_choice("1.", ["a", "b"]) == 0
     assert nlu.parse_numbered_choice("option 2", ["a", "b"]) == 1
 
@@ -157,6 +167,7 @@ def test_ride_no_double_booking():
     r2 = engine.process_turn(session, "Haan")
     assert r1.receipt is not None
     assert r2.receipt is None
+
 
 def test_all_templates_15_word_and_single_question_limits():
     from backend.dialogue.fixtures_loader import RIDES, RESTAURANTS, DRIVER, PAPERWORK
@@ -267,3 +278,207 @@ def test_resume_summary_always_starts_with_opening():
         for flow in ("ride_flow", "food_flow", "paperwork_flow"):
             msg = T.resume_summary(flow, "step", {"pickup": "Mandir", "destination": "Station", "restaurant": "Sharmaji Ka Dhaba"}, lang)
             assert msg.startswith("Namaste! வணக்கம்!"), f"Missing opening in {flow}/{lang}: {msg!r}"
+
+
+# ---------------------------------------------------------------------------
+# Pass 1 Regression Tests (P0 #1, P0 #2, P0 #3)
+# ---------------------------------------------------------------------------
+
+def _setup_ride_at_confirm(engine: DialogueEngine):
+    session = engine.start_call("+919810000001").session
+    engine.process_turn(session, "Auto book karna hai")
+    engine.process_turn(session, "Mandir")
+    engine.process_turn(session, "Railway Station")
+    engine.process_turn(session, "Auto")
+    assert session.sub_step == "confirm_booking"
+    return session
+
+
+def test_explicit_consent_rejections_and_devanagari_haan():
+    db.init_db()
+    db.reset_demo_data()
+
+    blocked_cases = [
+        ("Haan ji, nahi book karo", None, False),
+        ("theek hai, cancel", None, False),
+        ("haan, வேண்டாம்", None, False),
+        ("Haan", 0.1, False),
+        ("Haan", 0.9, True),
+    ]
+    for text, conf, obscured in blocked_cases:
+        engine = DialogueEngine()
+        session = _setup_ride_at_confirm(engine)
+        r = engine.process_turn(session, text, confidence=conf, is_obscured=obscured)
+        assert not session.booking_committed, f"Should not commit on {text!r} (conf={conf}, obscured={obscured})"
+        assert r.receipt is None
+        assert len(db.get_receipts()) == 0
+
+    # Devanagari "हाँ" with clear confidence books exactly once
+    engine = DialogueEngine()
+    session = _setup_ride_at_confirm(engine)
+    r_ok = engine.process_turn(session, "हाँ", confidence=0.95)
+    assert session.booking_committed is True
+    assert r_ok.receipt is not None
+    r_dup = engine.process_turn(session, "हाँ", confidence=0.95)
+    assert r_dup.receipt is None
+
+
+def test_food_and_paperwork_consent_and_obscured_gating():
+    # Food confirm_order refuses mixed negation / obscured speech
+    for text, conf, obscured in [
+        ("Haan ji, nahi book karo", None, False),
+        ("haan, வேண்டாம்", None, False),
+        ("Haan", 0.1, False),
+        ("Haan", 0.9, True),
+    ]:
+        engine = DialogueEngine()
+        session = engine.start_call("+919810000001").session
+        engine.process_turn(session, "khana order karna hai")
+        engine.process_turn(session, "Mandir")
+        engine.process_turn(session, "Sharmaji Ka Dhaba")
+        engine.process_turn(session, "1 thali")
+        engine.process_turn(session, "nahi")
+        engine.process_turn(session, "Sai Baba Mandir")
+        assert session.sub_step == "confirm_order"
+        res = engine.process_turn(session, text, confidence=conf, is_obscured=obscured)
+        assert not session.food_ordered
+        assert res.receipt is None
+
+    # Paperwork obscures / refuses do not advance fields or commit
+    engine = DialogueEngine()
+    session = engine.start_call("+919810000001").session
+    engine.process_turn(session, "ration card renew karna hai")
+    r_obs = engine.process_turn(session, "Haan", confidence=0.1, is_obscured=True)
+    assert session.sub_step == "confirm_intent"
+    assert not session.paperwork_done
+    assert r_obs.receipt is None
+
+    engine.process_turn(session, "हाँ", confidence=0.95)
+    assert session.sub_step == "confirm_field_0"
+    engine.process_turn(session, "Haan", confidence=0.2)
+    assert session.paper_field_index == 0
+
+
+def test_native_devanagari_and_tamil_full_flows():
+    # 1. Pure Devanagari ride flow
+    eng_hi = DialogueEngine()
+    s_hi = eng_hi.start_call("+919810000001").session
+    eng_hi.process_turn(s_hi, "ऑटो बुक करना है")
+    assert s_hi.active_flow == "ride_flow"
+    eng_hi.process_turn(s_hi, "मंदिर")
+    assert s_hi.pickup == "Sai Baba Mandir"
+    eng_hi.process_turn(s_hi, "स्टेशन")
+    assert s_hi.destination == "Railway Station"
+    eng_hi.process_turn(s_hi, "ऑटो")
+    assert s_hi.ride_type == "auto"
+    r_done_hi = eng_hi.process_turn(s_hi, "हाँ")
+    assert s_hi.booking_committed is True
+    assert r_done_hi.receipt is not None
+
+    # 2. Pure Devanagari food flow with "दो रोटी"
+    eng_food_hi = DialogueEngine()
+    s_food_hi = eng_food_hi.start_call("+919810000001").session
+    eng_food_hi.process_turn(s_food_hi, "खाना ऑर्डर करना है")
+    assert s_food_hi.active_flow == "food_flow"
+    eng_food_hi.process_turn(s_food_hi, "मंदिर")
+    eng_food_hi.process_turn(s_food_hi, "शर्माजी का ढाबा")
+    assert s_food_hi.restaurant == "Sharmaji Ka Dhaba"
+    eng_food_hi.process_turn(s_food_hi, "दो रोटी")
+    assert s_food_hi.cart_total() == 40
+    eng_food_hi.process_turn(s_food_hi, "नहीं")
+    assert s_food_hi.sub_step == "confirm_address"
+    eng_food_hi.process_turn(s_food_hi, "साईं बाबा मंदिर")
+    assert s_food_hi.sub_step == "confirm_order"
+    r_food_hi = eng_food_hi.process_turn(s_food_hi, "हाँ")
+    assert s_food_hi.food_ordered is True
+    assert r_food_hi.receipt is not None
+
+    # 3. Pure Tamil ride flow
+    eng_ta = DialogueEngine()
+    s_ta = eng_ta.start_call("+919810000002").session
+    eng_ta.process_turn(s_ta, "சவாரி வேண்டும்")
+    assert s_ta.active_flow == "ride_flow"
+    eng_ta.process_turn(s_ta, "கோவில்")
+    assert s_ta.pickup == "Sai Baba Mandir"
+    eng_ta.process_turn(s_ta, "ரயில் நிலையம்")
+    assert s_ta.destination == "Railway Station"
+    eng_ta.process_turn(s_ta, "ஆட்டோ")
+    assert s_ta.ride_type == "auto"
+    r_ta = eng_ta.process_turn(s_ta, "ஆம்")
+    assert s_ta.booking_committed is True
+    assert r_ta.receipt is not None and r_ta.receipt["language"] == "ta"
+
+    # 4. Pure Tamil food intent
+    eng_ta_food = DialogueEngine()
+    s_ta_food = eng_ta_food.start_call("+919810000002").session
+    eng_ta_food.process_turn(s_ta_food, "எனக்கு உணவு வேண்டும்")
+    assert s_ta_food.active_flow == "food_flow"
+
+
+def test_food_resume_preserves_exact_pending_step_in_sqlite():
+    db.init_db()
+    db.reset_demo_data()
+
+    # Case A: Drop at add_items -> redial + Haan returns to add_items (not confirm_order)
+    s1, _, _ = sm.get_or_start_session("+919810000001")
+    sm.process_turn(s1.session_id, "khana order karna hai")
+    sm.process_turn(s1.session_id, "Mandir")
+    sm.process_turn(s1.session_id, "Sharmaji Ka Dhaba")
+    sm.process_turn(s1.session_id, "1 thali")
+    assert s1.sub_step == "add_items"
+    sm.process_drop(s1.session_id)
+
+    s1_re, _, dropped1 = sm.get_or_start_session("+919810000001")
+    assert dropped1 is not None
+    r_res1 = sm.process_turn(s1_re.session_id, "Haan")
+    assert s1_re.sub_step == "add_items"
+    assert not s1_re.food_ordered
+    assert r_res1.receipt is None
+
+    # Move forward to confirm_address, then drop -> redial + Haan returns to confirm_address!
+    sm.process_turn(s1_re.session_id, "nahi")
+    assert s1_re.sub_step == "confirm_address"
+    sm.process_drop(s1_re.session_id)
+
+    s2_re, _, dropped2 = sm.get_or_start_session("+919810000001")
+    assert dropped2 is not None
+    r_res2 = sm.process_turn(s2_re.session_id, "Haan")
+    assert s2_re.sub_step == "confirm_address"
+    assert not s2_re.food_ordered
+    assert r_res2.receipt is None
+
+    # Confirm address -> confirm_order -> Haan books once
+    r_addr = sm.process_turn(s2_re.session_id, "Sai Baba Mandir")
+    assert s2_re.sub_step == "confirm_order"
+    assert r_addr.receipt is None
+    r_commit = sm.process_turn(s2_re.session_id, "Haan")
+    assert s2_re.food_ordered is True
+    assert r_commit.receipt is not None
+    assert len(db.get_receipts()) == 1
+
+
+def test_ride_pickup_slot_correction_and_long_address_word_limit():
+    engine = DialogueEngine()
+    session = _setup_ride_at_confirm(engine)
+    r = engine.process_turn(session, "Pickup Mandir nahi, Metro")
+    assert session.pickup == "Rajiv Chowk Metro"
+    assert session.destination == "Railway Station"
+    assert session.sub_step == "confirm_booking"
+    assert not session.booking_committed
+    assert r.receipt is None
+    assert "Rajiv Chowk Metro" in r.reply and "Railway Station" in r.reply
+
+    # Long free-form delivery address (>20 words) still obeys <=15 spoken words per sentence
+    eng_food = DialogueEngine()
+    sf = eng_food.start_call("+919810000001").session
+    eng_food.process_turn(sf, "khana order karna hai")
+    eng_food.process_turn(sf, "Mandir")
+    eng_food.process_turn(sf, "Sharmaji Ka Dhaba")
+    eng_food.process_turn(sf, "1 thali")
+    eng_food.process_turn(sf, "nahi")
+    long_addr = (
+        "Flat number four zero two fourth floor block B near the big Sai Baba Mandir gate opposite police chowki Indirapuram Ghaziabad Uttar Pradesh"
+    )
+    r_long = eng_food.process_turn(sf, long_addr)
+    assert sf.sub_step == "confirm_order"
+    assert assert_sentences_ok(r_long.reply), f"Exceeded 15 words: {validate_sentences(r_long.reply)}"

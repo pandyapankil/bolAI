@@ -41,6 +41,12 @@ TWILIO_ACCOUNT_SID: str = _env("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN: str = _env("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER: str = _env("TWILIO_PHONE_NUMBER")
 
+# Safety & deployment isolation flags
+ENABLE_REAL_SMS: bool = _env("ENABLE_REAL_SMS", "false").lower() == "true"
+TWILIO_VALIDATE_SIGNATURE: bool = _env("TWILIO_VALIDATE_SIGNATURE", "false").lower() == "true"
+PUBLIC_BASE_URL: str = _env("PUBLIC_BASE_URL", "")
+ADMIN_API_TOKEN: str = _env("ADMIN_API_TOKEN", "")
+
 GEMINI_CONFIGURED: bool = bool(GEMINI_API_KEY)
 TWILIO_CONFIGURED: bool = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER)
 MODE: str = (
@@ -50,7 +56,9 @@ MODE: str = (
 )
 
 BANNER_TEXT: str = (
-    "" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
-    else "Gemini Voice ready (Twilio optional)" if GEMINI_CONFIGURED
+    "Gemini Voice & Twilio PSTN configured (transport unverified)"
+    if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
+    else "Gemini Voice configured (Twilio optional)"
+    if GEMINI_CONFIGURED
     else "Key not set — add keys in .env to enable live voice"
 )

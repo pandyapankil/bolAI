@@ -33,36 +33,58 @@ def normalize_phone(phone: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Landmarks
+# Landmarks (with Devanagari / Tamil spoken recognizer aliases)
 # ---------------------------------------------------------------------------
+
+_LANDMARK_INDIC_ALIASES: dict[str, list[str]] = {
+    "Sai Baba Mandir": [
+        "साईं बाबा मंदिर", "साई बाबा मंदिर", "मंदिर",
+        "சாய் பாபா மந்திர்", "சாய்பாபா கோவில்", "கோவில்", "மந்திர்",
+    ],
+    "Sharma ji ki Dukaan": [
+        "शर्मा जी की दुकान", "किराना", "दुकान",
+        "சர்மா கடை", "மளிகை கடை", "கடை",
+    ],
+    "Rajiv Chowk Metro": [
+        "राजीव चौक मेट्रो", "राजीव चौक", "मेट्रो", "मेट्रो स्टेशन",
+        "ராஜீவ் சௌக் மெட்ரோ", "மெட்ரோ",
+    ],
+    "Indira Nagar Gate": [
+        "इंदिरा नगर गेट", "इंदिरा नगर", "गेट",
+        "இந்திரா நகர் கேட்", "இந்திரா நகர்",
+    ],
+    "Railway Station": [
+        "रेलवे स्टेशन", "स्टेशन",
+        "ரயில் நிலையம்", "ரயில்வே ஸ்டேஷன்", "ஸ்டேஷன்",
+    ],
+}
+
 
 class Landmark:
     def __init__(self, d: dict):
         self.name: str = d["name"]
-        self.aliases: list[str] = [a.lower() for a in d.get("aliases", [])]
+        base_aliases = [nlu.normalize_indic(a).lower() for a in d.get("aliases", [])]
+        indic = [nlu.normalize_indic(a).lower() for a in _LANDMARK_INDIC_ALIASES.get(self.name, [])]
+        self.aliases: list[str] = base_aliases + indic
 
     def matches(self, text: str) -> bool:
-        t = text.lower().strip()
+        t = nlu.normalize_indic(text).lower().strip()
         if t == self.name.lower():
             return True
         return any(a in t for a in self.aliases)
 
     def match_score(self, text: str) -> float:
-        """0..1 fuzzy score. 1 = exact alias, 0.5 = partial."""
-        t = text.lower().strip()
+        """0..1 fuzzy score. 1 = exact alias, 0.75 = substring alias, 0.5 = word overlap."""
+        t = nlu.normalize_indic(text).lower().strip()
         if not t:
             return 0.0
-        if t == self.name.lower():
+        if t == self.name.lower() or any(a == t for a in self.aliases):
             return 1.0
-        for a in self.aliases:
-            if a == t:
-                return 1.0
-            if a in t or t in a:
-                return 0.75
-        name_words = set(self.name.lower().split())
-        text_words = set(t.split())
-        overlap = name_words & text_words
-        if overlap:
+        if any(a in t or t in a for a in self.aliases):
+            return 0.75
+        name_words = nlu._tokenise(self.name)
+        text_words = nlu._tokenise(t)
+        if name_words & text_words:
             return 0.5
         return 0.0
 
@@ -99,19 +121,28 @@ VAGUE_PICKUP_PHRASES = {
     "ghar", "ghar se", "yahin", "yahin se", "yahan", "yahan se",
     "idhar", "here", "home", "apne ghar", "apna ghar",
     "ghar pe", "ghar par",
+    "घर", "घर से", "यहीं से", "यहाँ से", "यहां से",
+    "வீடு", "வீட்டில் இருந்து", "இங்கிருந்து",
 }
 
 
 def is_vague_pickup(text: str) -> bool:
-    t = text.lower().strip()
-    if t in VAGUE_PICKUP_PHRASES or t.startswith("ghar"):
+    t = nlu.normalize_indic(text).lower().strip()
+    if t in VAGUE_PICKUP_PHRASES or t.startswith("ghar") or t.startswith("घर"):
         return True
-    return any(p in t for p in ("ghar se", "ghar pe", "ghar par", "yahin se", "yahan se"))
+    return any(p in t for p in VAGUE_PICKUP_PHRASES if len(p) >= 4)
 
 
 # ---------------------------------------------------------------------------
 # Restaurants and menus
 # ---------------------------------------------------------------------------
+
+_RESTAURANT_INDIC_ALIASES: dict[str, list[str]] = {
+    "Sharmaji Ka Dhaba": ["शर्माजी का ढाबा", "शर्माजी ढाबा", "ढाबा", "சர்மாஜி", "தாபா"],
+    "Annapurna Mess": ["अन्नपूर्णा मेस", "अन्नपूर्णा", "அன்னபூர்ணா", "மெஸ்"],
+    "Bhairo Chaat House": ["भैरो चाट हाउस", "भैरो चाट", "चाट हाउस", "பைரோ", "சாட்"],
+}
+
 
 class MenuItem:
     def __init__(self, d: dict):
@@ -126,7 +157,7 @@ class Restaurant:
         self.prep_minutes: int = d["prep_minutes"]
 
     def find_item(self, text: str) -> Optional[MenuItem]:
-        t = text.lower().strip()
+        t = nlu.normalize_indic(text).lower().strip()
         for mi in self.menu:
             if mi.item.lower() == t:
                 return mi
@@ -144,11 +175,13 @@ for r in RESTAURANTS:
     for word in r.name.lower().split():
         if len(word) >= 3:
             _RESTAURANT_INDEX[word] = r
+    for alias in _RESTAURANT_INDIC_ALIASES.get(r.name, []):
+        _RESTAURANT_INDEX[alias.lower()] = r
 
 
 def resolve_restaurant(text: str) -> Optional[Restaurant]:
     _, replacement = nlu.extract_correction_parts(text)
-    t = (replacement or text).lower()
+    t = nlu.normalize_indic(replacement or text).lower()
     for r in RESTAURANTS:
         if r.name.lower() in t:
             return r
@@ -169,11 +202,11 @@ class RideOption:
         self.eta_minutes: int = d["eta_minutes"]
 
     def matches(self, text: str) -> bool:
-        t = text.lower()
+        t = nlu.normalize_indic(text).lower()
         return (
             self.type in t
-            or (self.type == "auto" and ("auto" in t or "rickshaw" in t))
-            or (self.type == "car" and ("car" in t or "cab" in t or "taxi" in t))
+            or (self.type == "auto" and any(w in t for w in ("auto", "rickshaw", "ऑटो", "रिक्शा", "ஆட்டோ")))
+            or (self.type == "car" and any(w in t for w in ("car", "cab", "taxi", "कार", "टैक्सी", "कैब", "கார்", "டாக்ஸி")))
         )
 
 
@@ -245,7 +278,7 @@ def find_caller_by_phone(phone: str) -> Optional[CallerProfile]:
 
 
 def find_caller_by_name(name: str) -> Optional[CallerProfile]:
-    return _CALLER_BY_NAME.get(name.lower().strip())
+    return _CALLER_BY_NAME.get(nlu.normalize_indic(name).lower().strip())
 
 
 def all_callers() -> list[CallerProfile]:

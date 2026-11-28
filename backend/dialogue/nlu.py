@@ -1,125 +1,263 @@
 """
 Rule-based NLU: intent detection, entity extraction, and confidence scoring.
+Supports Hindi (Romanized & Devanagari), Hinglish, English, and Tamil scripts.
 No ML models. No external calls. All rules are deterministic.
 """
 from __future__ import annotations
 import re
+import unicodedata
 
 # ---------------------------------------------------------------------------
-# Intent tokens
+# Intent & consent tokens
 # ---------------------------------------------------------------------------
 
 AFFIRMATIVE = {
     "haan", "ha", "han", "yes", "haa", "haanji", "haanjee", "ji",
     "theek", "theek hai", "bilkul", "zaroor", "acha", "accha",
-    "okay", "ok", "ஆம்", "சரி", "ஆமா", "ஆமாம்", "confirm", "done",
+    "okay", "ok", "confirm", "done",
+    # Devanagari Hindi
+    "हाँ", "हां", "जी", "ठीक", "सही", "बिल्कुल", "ज़रूर", "अच्छा", "करो", "करिए",
+    # Tamil
+    "ஆம்", "சரி", "ஆமா", "ஆமாம்", "செய்யுங்கள்", "ஓகே",
 }
 
 AFFIRMATIVE_PHRASES = (
-    "haan ji", "ha ji", "ji haan", "theek hai", "haanji", "bilkul sahi",
+    "haan ji", "ha ji", "ji haan", "theek hai", "bilkul sahi",
+    "जी हाँ", "ठीक है", "सही है",
 )
 
 NEGATIVE = {
-    "nahi", "nahin", "naa", "no", "nope", "mat", "mat karo",
-    "cancel", "band", "illai", "வேண்டாம்", "இல்லை", "nahi chahiye",
+    "nahi", "nahin", "naa", "no", "nope", "mat", "cancel", "band", "stop",
+    "illai", "illa",
+    # Devanagari Hindi
+    "नहीं", "ना", "मत", "रद्द", "कैंसल", "बंद",
+    # Tamil
+    "வேண்டாம்", "வேண்டா", "இல்லை", "இல்ல", "ரத்து",
 }
+
+NEGATIVE_PHRASES = (
+    "mat karo", "nahi chahiye", "band karo", "cancel karo", "rahanedo", "rehne do",
+    "मत करो", "नहीं चाहिए", "रहने दो", "रद्द करो",
+    "வேண்டாம்", "இல்லை",
+)
 
 CORRECTION_MARKERS = {
     "nahi", "nahin", "naa", "change", "correct", "instead",
-    "மாற்று", "மாற்றவும்", "not", "wrong", "galat", "bajaay", "bajay",
+    "not", "wrong", "galat", "bajaay", "bajay",
+    "नहीं", "ना", "गलत", "बदलो",
+    "மாற்று", "மாற்றவும்", "வேண்டாம்", "இல்லை",
 }
 
 RIDE_INTENT = {
     "ride", "auto", "car", "cab", "taxi", "sawari", "gaadi", "book",
-    "jana hai", "jaana hai", "book karna", "book karni",
-    "சவாரி", "வாகனம்",
+    "ऑटो", "कार", "टैक्सी", "कैब", "गाड़ी", "सवारी", "बुक", "जाना", "चलो",
+    "சவாரி", "ஆட்டோ", "கார்", "டாக்ஸி", "வாகனம்", "ஏற", "போக",
 }
+
+RIDE_INTENT_PHRASES = (
+    "auto book", "ride chahiye", "book karna", "cab book", "jana hai", "jaana hai",
+    "बुक करना", "सवारी चाहिए", "जाना है",
+    "சவாரி வேண்டும்", "ஆட்டோ வேண்டும்",
+)
 
 FOOD_INTENT = {
     "food", "khana", "khaana", "order", "khane", "dal", "thali",
-    "dosa", "idli", "samosa", "puri", "roti", "rice",
-    "restaurant", "delivery", "உணவு", "சாப்பிட",
+    "dosa", "idli", "samosa", "puri", "roti", "rice", "restaurant", "delivery",
+    "खाना", "ऑर्डर", "मंगाना", "भोजन", "थाली", "दाल", "रोटी", "डोसा", "इडली", "समोसा",
+    "உணவு", "சாப்பாடு", "சாப்பிட", "ஆர்டர்", "தோசை", "இட்லி", "தாலி", "சமோசா",
 }
+
+FOOD_INTENT_PHRASES = (
+    "khana order", "food order", "खाना ऑर्डर", "உணவு வேண்டும்",
+)
 
 PAPERWORK_INTENT = {
-    "ration", "card", "renew", "renewal", "kagaz", "document",
-    "form", "ration card", "ரேஷன்", "புதுப்பிக்க",
+    "ration", "card", "renew", "renewal", "kagaz", "document", "form",
+    "राशन", "कार्ड", "नवीनीकरण", "कागज", "दस्तावेज", "फॉर्म",
+    "ரேஷன்", "கார்டு", "புதுப்பிக்க",
 }
 
-RIDE_TYPE_AUTO = {"auto", "auto rickshaw", "rickshaw", "ऑटो"}
-RIDE_TYPE_CAR = {"car", "cab", "taxi", "कार"}
+PAPERWORK_INTENT_PHRASES = (
+    "ration card", "राशन कार्ड", "ரேஷன் கார்டு",
+)
+
+RIDE_TYPE_AUTO = {"auto", "rickshaw", "ऑटो", "रिक्शा", "ஆட்டோ"}
+RIDE_TYPE_CAR = {"car", "cab", "taxi", "कार", "टैक्सी", "कैब", "கார்", "டாக்ஸி"}
+
+FOOD_ITEM_ALIASES: list[tuple[str, str]] = [
+    ("two roti", "two roti"),
+    ("do roti", "two roti"),
+    ("दो रोटी", "two roti"),
+    ("2 roti", "two roti"),
+    ("roti", "two roti"),
+    ("रोटी", "two roti"),
+    ("pani puri", "pani puri"),
+    ("पानी पूरी", "pani puri"),
+    ("aloo tikki", "aloo tikki"),
+    ("आलू टिक्की", "aloo tikki"),
+    ("curd rice", "curd rice"),
+    ("दही चावल", "curd rice"),
+    ("தயிர் சாதம்", "curd rice"),
+    ("thali", "thali"),
+    ("थाली", "thali"),
+    ("தாலி", "thali"),
+    ("dal", "dal"),
+    ("दाल", "dal"),
+    ("பருப்பு", "dal"),
+    ("dosa", "dosa"),
+    ("डोसा", "dosa"),
+    ("தோசை", "dosa"),
+    ("idli", "idli"),
+    ("इडली", "idli"),
+    ("இட்லி", "idli"),
+    ("samosa", "samosa"),
+    ("समोसा", "samosa"),
+    ("சமோசா", "samosa"),
+]
+
+_WORD_QTY_MAP = {
+    "1": 1, "one": 1, "ek": 1, "एक": 1, "ஒரு": 1, "ஒன்று": 1,
+    "2": 2, "two": 2, "do": 2, "दो": 2, "இரண்டு": 2,
+    "3": 3, "three": 3, "teen": 3, "तीन": 3, "மூன்று": 3,
+    "4": 4, "four": 4, "char": 4, "चार": 4,
+    "5": 5, "five": 5, "paanch": 5, "पांच": 5,
+}
 
 # Items that might appear in a food order flow
 ITEM_QUANTITY_RE = re.compile(
-    r"(\d+)\s*(two roti|thali|dal|roti|dosa|idli|curd rice|samosa|pani puri|aloo tikki)",
-    re.IGNORECASE,
+    r"(\d+|one|two|three|four|five|ek|do|teen|char|paanch|एक|दो|तीन|ஒரு|இரண்டு|மூன்று)\s+"
+    r"(two roti|do roti|दो रोटी|roti|रोटी|thali|थाली|தாலி|dal|दाल|dosa|डोसा|தோசை|"
+    r"idli|इडली|இட்லி|curd rice|दही चावल|samosa|समोसा|சமோசா|pani puri|पानी पूरी|aloo tikki|आलू टिक्की)",
+    re.IGNORECASE | re.UNICODE,
 )
 
 # Numbered choices: "1", "1.", "option 1", "number 2", "1st", "first", "pehla", etc.
 NUMBER_CHOICE_RE = re.compile(
-    r"^\s*(?:(?:option|number|no\.?|choice)\s*)?([1-9])\.?\s*$",
-    re.IGNORECASE,
+    r"^\s*(?:(?:option|number|no\.?|choice|विकल्प|நம்பர்)\s*)?([1-9])\.?\s*$",
+    re.IGNORECASE | re.UNICODE,
 )
 
 ORDINAL_WORDS = {
-    "first": 0, "1st": 0, "one": 0, "pehla": 0, "pehle": 0, "ek": 0, "முதல்": 0,
-    "second": 1, "2nd": 1, "two": 1, "doosra": 1, "dusra": 1, "do": 1, "இரண்டாவது": 1,
-    "third": 2, "3rd": 2, "three": 2, "teesra": 2, "tisra": 2, "teen": 2, "மூன்றாவது": 2,
+    "first": 0, "1st": 0, "one": 0, "pehla": 0, "pehle": 0, "ek": 0,
+    "पहला": 0, "एक": 0, "முதல்": 0, "ஒன்று": 0,
+    "second": 1, "2nd": 1, "two": 1, "doosra": 1, "dusra": 1, "do": 1,
+    "दूसरा": 1, "दो": 1, "இரண்டாவது": 1, "இரண்டு": 1,
+    "third": 2, "3rd": 2, "three": 2, "teesra": 2, "tisra": 2, "teen": 2,
+    "तीसरा": 2, "तीन": 2, "மூன்றாவது": 2, "மூன்று": 2,
 }
 
 
+def normalize_indic(text: str) -> str:
+    """Normalize Unicode NFC while preserving Indic combining marks."""
+    return unicodedata.normalize("NFC", text or "")
+
+
+def _is_token_char(ch: str) -> bool:
+    if ch.isalnum() or ch == "_":
+        return True
+    cat = unicodedata.category(ch)
+    return cat.startswith("M")
+
+
+def _tokenise_list(text: str) -> list[str]:
+    """Tokenise text into lowercase words without stripping Indic combining marks."""
+    norm = normalize_indic(text).lower()
+    tokens: list[str] = []
+    buf: list[str] = []
+    for ch in norm:
+        if _is_token_char(ch):
+            buf.append(ch)
+        elif buf:
+            tokens.append("".join(buf))
+            buf.clear()
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
 def _tokenise(text: str) -> set[str]:
-    return set(re.sub(r"[^\w\s]", " ", text.lower()).split())
+    return set(_tokenise_list(text))
+
+
+def _has_negative(text: str) -> bool:
+    norm = normalize_indic(text).lower().strip()
+    if norm in NEGATIVE:
+        return True
+    if any(p in norm for p in NEGATIVE_PHRASES):
+        return True
+    tokens = _tokenise(norm)
+    return bool(tokens & NEGATIVE)
 
 
 def extract_correction_parts(text: str) -> tuple[str | None, str | None]:
     """
-    For utterances like 'Metro nahi, Railway Station' or 'Auto nahi, Car',
-    return (negated_part, replacement_part).
+    For utterances like 'Metro nahi, Railway Station', 'Pickup Mandir nahi, Metro',
+    or 'Auto नहीं, Car', return (negated_part, replacement_part).
     """
+    norm = normalize_indic(text).strip()
     m = re.split(
-        r"\b(?:nahi|nahin|naa|not|instead of)\b[,:\s]*",
-        text.strip(),
+        r"(?:^|\s)(?:nahi|nahin|naa|not|instead of|नहीं|की जगह|வேண்டாம்|இல்லை|பதிலாக)(?:\s+|[,:;]+|$)",
+        norm,
         maxsplit=1,
-        flags=re.IGNORECASE,
+        flags=re.IGNORECASE | re.UNICODE,
     )
-    if len(m) == 2 and m[1].strip():
-        return m[0].strip(), m[1].strip()
+    if len(m) == 2 and m[1].strip(" ,:;-"):
+        return m[0].strip(" ,:;-"), m[1].strip(" ,:;-")
     return None, None
 
 
+def extract_correction_slot_hint(text: str) -> str | None:
+    """Detect whether the utterance explicitly names 'pickup' or 'destination'."""
+    norm = normalize_indic(text).lower()
+    tokens = set(_tokenise_list(norm))
+    if tokens & {"pickup", "pick", "from", "पिकअप", "புறப்படும்"} or any(
+        p in norm for p in ("kahan se", "कहाँ से", "कहां से", "pick up")
+    ):
+        return "pickup"
+    if tokens & {"destination", "drop", "to", "ड्रॉप", "செல்லும்"} or any(
+        p in norm for p in ("kahan jaana", "कहाँ जाना", "कहां जाना")
+    ):
+        return "destination"
+    return None
+
+
 def is_affirmative(text: str) -> bool:
-    t = text.lower().strip()
-    if t in AFFIRMATIVE or any(p in t for p in AFFIRMATIVE_PHRASES):
-        return True
-    tokens = _tokenise(text)
-    if tokens & NEGATIVE:
+    """
+    Explicit consent check:
+    Any negative token/phrase overrides affirmation ('Haan ji, nahi book karo' -> False).
+    """
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
         return False
+    if _has_negative(norm):
+        return False
+    if norm in AFFIRMATIVE or any(p in norm for p in AFFIRMATIVE_PHRASES):
+        return True
+    tokens = _tokenise(norm)
     return bool(tokens & AFFIRMATIVE)
 
 
 def is_negative(text: str) -> bool:
-    t = text.lower().strip()
-    if t in NEGATIVE:
-        return True
-    tokens = _tokenise(text)
-    return bool(tokens & NEGATIVE)
+    return _has_negative(text)
 
 
 def is_correction(text: str) -> bool:
     tokens = _tokenise(text)
-    return bool(tokens & CORRECTION_MARKERS)
+    if tokens & CORRECTION_MARKERS:
+        return True
+    negated, replacement = extract_correction_parts(text)
+    return bool(replacement)
 
 
 def detect_intent(text: str) -> str:
     """Returns 'ride' | 'food' | 'paperwork' | 'unknown'."""
-    t_lower = text.lower()
-    tokens = _tokenise(text)
-    if (tokens & RIDE_INTENT) or any(p in t_lower for p in ("auto book", "ride chahiye", "book karna", "cab book")):
+    t_lower = normalize_indic(text).lower()
+    tokens = _tokenise(t_lower)
+    if (tokens & RIDE_INTENT) or any(p in t_lower for p in RIDE_INTENT_PHRASES):
         return "ride"
-    if (tokens & FOOD_INTENT) or any(p in t_lower for p in ("khana order", "food order")):
+    if (tokens & FOOD_INTENT) or any(p in t_lower for p in FOOD_INTENT_PHRASES):
         return "food"
-    if (tokens & PAPERWORK_INTENT) or "ration card" in t_lower:
+    if (tokens & PAPERWORK_INTENT) or any(p in t_lower for p in PAPERWORK_INTENT_PHRASES):
         return "paperwork"
     return "unknown"
 
@@ -141,8 +279,8 @@ def parse_ride_type(text: str) -> str | None:
 
 
 def parse_numbered_choice(text: str, options: list) -> int | None:
-    """Return 0-based index from numbered choice like '1', '1.', 'option 2', 'first', or None."""
-    t = text.strip().lower()
+    """Return 0-based index from numbered choice like '1', '1.', 'option 2', 'first', 'do', or None."""
+    t = normalize_indic(text).strip().lower()
     m = NUMBER_CHOICE_RE.match(t)
     if m:
         idx = int(m.group(1)) - 1
@@ -155,45 +293,58 @@ def parse_numbered_choice(text: str, options: list) -> int | None:
     return None
 
 
+def _canonical_food_name(raw: str) -> str | None:
+    low = normalize_indic(raw).lower().strip()
+    for alias, canon in FOOD_ITEM_ALIASES:
+        if alias == low or alias in low:
+            return canon
+    return None
+
+
 def parse_food_items(text: str) -> list[tuple[str, int]]:
     """
     Returns list of (item_name, quantity). E.g. '2 thali' -> [('thali', 2)].
-    Default quantity 1.
+    Supports Romanized, Devanagari, and Tamil menu items and number words.
     """
-    matches = ITEM_QUANTITY_RE.findall(text)
+    norm = normalize_indic(text)
+    matches = ITEM_QUANTITY_RE.findall(norm)
     if matches:
         normalized: list[tuple[str, int]] = []
-        for qty, name in matches:
-            n = name.lower()
-            if n == "roti":
-                n = "two roti"
-            normalized.append((n, int(qty)))
-        return normalized
+        for qty_raw, name in matches:
+            canon = _canonical_food_name(name)
+            if not canon:
+                continue
+            qty_int = _WORD_QTY_MAP.get(qty_raw.lower())
+            if qty_int is None:
+                try:
+                    qty_int = int(qty_raw)
+                except ValueError:
+                    qty_int = 1
+            # Spec fixture: "two roti" is priced as one ₹40 menu unit unless >2 requested
+            if canon == "two roti" and qty_int == 2:
+                qty_int = 1
+            normalized.append((canon, max(1, qty_int)))
+        if normalized:
+            return normalized
 
-    items_known = [
-        "thali", "dal", "two roti", "roti", "dosa", "idli",
-        "curd rice", "samosa", "pani puri", "aloo tikki",
-    ]
-    t = text.lower()
-    found = []
-    seen = set()
-    for item in items_known:
-        if item in t:
-            canonical = "two roti" if item == "roti" else item
-            if canonical not in seen:
-                seen.add(canonical)
-                found.append((canonical, 1))
+    t = norm.lower()
+    found: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for alias, canon in FOOD_ITEM_ALIASES:
+        if alias in t and canon not in seen:
+            seen.add(canon)
+            found.append((canon, 1))
     return found
 
 
 def compute_confidence(text: str, is_obscured: bool = False) -> float:
     """
     Heuristic confidence score 0..1.
-    Valid short replies like '1', '2', 'ok', 'ha', 'ஆம்' are high-confidence.
+    Valid short replies like '1', '2', 'ok', 'ha', 'हाँ', 'ஆம்' are high-confidence.
     """
     if is_obscured:
         return 0.4
-    t = text.strip()
+    t = normalize_indic(text).strip()
     if len(t) == 0:
         return 0.0
     if NUMBER_CHOICE_RE.match(t) or t.lower() in AFFIRMATIVE or t.lower() in NEGATIVE:
