@@ -10,10 +10,10 @@ const C = {
 }
 
 const style = {
-  root: { display: 'flex', flexDirection: 'column' as const, height: '100vh', background: C.bg, color: C.text, fontFamily: 'system-ui, sans-serif', fontSize: 14 },
+  root: { display: 'flex', flexDirection: 'column' as const, minHeight: '100vh', background: C.bg, color: C.text, fontFamily: 'system-ui, sans-serif', fontSize: 14 },
   banner: (hasVoice: boolean) => ({ background: hasVoice ? '#14532d' : '#1e3a8a', color: '#fff', padding: '7px 16px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }),
   header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '10px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const },
-  body: { display: 'flex', flex: 1, overflow: 'hidden' },
+  body: { display: 'flex', flex: 1, flexWrap: 'wrap' as const, overflow: 'auto' },
   col: { display: 'flex', flexDirection: 'column' as const, overflow: 'hidden' },
   panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 8, padding: 12, display: 'flex', flexDirection: 'column' as const },
   panelTitle: { fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: C.muted, textTransform: 'uppercase' as const, marginBottom: 8 },
@@ -53,6 +53,11 @@ const PERSONAS = [
     samples: ['Sunita', 'Auto book karna hai', 'Mandir', 'Station', 'Car', 'Haan'],
   },
 ]
+
+const VAD_SILENCE_STOP_MS = 1100
+const VAD_MAX_UTTERANCE_MS = 20000
+const VAD_NO_SPEECH_IDLE_MS = 6500
+const AUTO_LISTEN_ECHO_GUARD_MS = 300
 
 function bcp47ForLang(lang: string): string {
   if (lang === 'ta') return 'ta-IN'
@@ -109,8 +114,12 @@ export default function App() {
   const [ttsEnabled, setTtsEnabled] = useState(true)
   const [autoSilenceEnabled, setAutoSilenceEnabled] = useState(true)
   const [cloudVoiceEnabled, setCloudVoiceEnabled] = useState(true)
+  const [handsFreeMic, setHandsFreeMic] = useState(true)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [isListening, setIsListening] = useState(false)
+  const [isTranscribing, setIsTranscribing] = useState(false)
+  const [micLevel, setMicLevel] = useState(0)
+  const [vadSpeechDetected, setVadSpeechDetected] = useState(false)
   const [interimText, setInterimText] = useState('')
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [silenceCountdownMs, setSilenceCountdownMs] = useState<number | null>(null)
@@ -120,6 +129,11 @@ export default function App() {
   const recognitionRef = useRef<any>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const vadIntervalRef = useRef<number | null>(null)
+  const autoListenTimerRef = useRef<number | null>(null)
+  const vadHasSpokenRef = useRef<boolean>(false)
+  const manualMicStopRef = useRef<boolean>(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioUrlRef = useRef<string | null>(null)
   const speakAbortRef = useRef<AbortController | null>(null)
@@ -130,16 +144,45 @@ export default function App() {
   const silenceIntervalRef = useRef<number | null>(null)
   const sessionIdRef = useRef<string | null>(null)
   const sessionLangRef = useRef<string>('hi')
+  const handsFreeMicRef = useRef<boolean>(true)
+  const autoSilenceEnabledRef = useRef<boolean>(true)
+  const isListeningRef = useRef<boolean>(false)
+  const isTranscribingRef = useRef<boolean>(false)
   const sendTurnRef = useRef<(txt: string, conf?: number, obscured?: boolean) => Promise<void>>(async () => {})
   const triggerSilenceRef = useRef<() => Promise<void>>(async () => {})
+  const startListeningRef = useRef<() => Promise<void>>(async () => {})
 
   sessionIdRef.current = sessionId
   sessionLangRef.current = session?.language || 'hi'
+  handsFreeMicRef.current = handsFreeMic
+  autoSilenceEnabledRef.current = autoSilenceEnabled
+  isListeningRef.current = isListening
+  isTranscribingRef.current = isTranscribing
 
   const speechRecSupported = typeof window !== 'undefined' && (
     'SpeechRecognition' in window || 'webkitSpeechRecognition' in window
   )
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
+
+  const clearAutoListenTimer = useCallback(() => {
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current)
+      autoListenTimerRef.current = null
+    }
+  }, [])
+
+  const stopVadMonitor = useCallback(() => {
+    if (vadIntervalRef.current !== null) {
+      window.clearInterval(vadIntervalRef.current)
+      vadIntervalRef.current = null
+    }
+    if (audioCtxRef.current) {
+      try { audioCtxRef.current.close() } catch {}
+      audioCtxRef.current = null
+    }
+    setMicLevel(0)
+    setVadSpeechDetected(false)
+  }, [])
 
   const clearSilenceCountdown = useCallback(() => {
     if (silenceTimerRef.current !== null) {
@@ -155,7 +198,7 @@ export default function App() {
 
   const startSilenceCountdown = useCallback(() => {
     clearSilenceCountdown()
-    if (!autoSilenceEnabled || !sessionIdRef.current) return
+    if (!autoSilenceEnabledRef.current || !sessionIdRef.current) return
     const deadline = performance.now() + 5000
     setSilenceCountdownMs(5000)
     silenceIntervalRef.current = window.setInterval(() => {
@@ -166,10 +209,14 @@ export default function App() {
       clearSilenceCountdown()
       triggerSilenceRef.current()
     }, 5000)
-  }, [autoSilenceEnabled, clearSilenceCountdown])
+  }, [clearSilenceCountdown])
 
   const stopCaptureNow = useCallback(() => {
+    clearAutoListenTimer()
+    stopVadMonitor()
     captureGenRef.current += 1
+    vadHasSpokenRef.current = false
+    manualMicStopRef.current = false
     if (asrAbortRef.current) {
       asrAbortRef.current.abort()
       asrAbortRef.current = null
@@ -187,10 +234,12 @@ export default function App() {
       mediaStreamRef.current = null
     }
     setIsListening(false)
+    setIsTranscribing(false)
     setInterimText('')
-  }, [])
+  }, [clearAutoListenTimer, stopVadMonitor])
 
   const stopAllAudio = useCallback(() => {
+    clearAutoListenTimer()
     speechGenRef.current += 1
     if (speakAbortRef.current) {
       speakAbortRef.current.abort()
@@ -207,7 +256,7 @@ export default function App() {
     if (ttsSupported) {
       window.speechSynthesis.cancel()
     }
-  }, [ttsSupported])
+  }, [clearAutoListenTimer, ttsSupported])
 
   const stopSpeechNow = useCallback(async () => {
     const t0 = performance.now()
@@ -225,21 +274,43 @@ export default function App() {
     clearSilenceCountdown()
     stopAllAudio()
     const myGen = ++speechGenRef.current
+
+    const finishAgentSpeech = () => {
+      if (myGen !== speechGenRef.current) return
+      setIsSpeaking(false)
+      if (callEnded || !sessionIdRef.current) return
+      if (autoSilenceEnabledRef.current) startSilenceCountdown()
+      if (handsFreeMicRef.current) {
+        clearAutoListenTimer()
+        autoListenTimerRef.current = window.setTimeout(() => {
+          autoListenTimerRef.current = null
+          if (
+            myGen === speechGenRef.current &&
+            sessionIdRef.current &&
+            handsFreeMicRef.current &&
+            !isListeningRef.current &&
+            !isTranscribingRef.current
+          ) {
+            startListeningRef.current()
+          }
+        }, AUTO_LISTEN_ECHO_GUARD_MS)
+      }
+    }
+
     if (!ttsEnabled) {
-      if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+      finishAgentSpeech()
       return
     }
     const spoken = cleanTextForSpeech(text)
     if (!spoken) {
-      if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+      finishAgentSpeech()
       return
     }
 
     const playBrowserTts = () => {
       if (myGen !== speechGenRef.current) return
       if (!ttsSupported) {
-        setIsSpeaking(false)
-        if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+        finishAgentSpeech()
         return
       }
       const utt = new SpeechSynthesisUtterance(spoken)
@@ -254,14 +325,10 @@ export default function App() {
         if (myGen === speechGenRef.current) setIsSpeaking(true)
       }
       utt.onend = () => {
-        if (myGen !== speechGenRef.current) return
-        setIsSpeaking(false)
-        if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+        finishAgentSpeech()
       }
       utt.onerror = () => {
-        if (myGen !== speechGenRef.current) return
-        setIsSpeaking(false)
-        if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+        finishAgentSpeech()
       }
       setIsSpeaking(true)
       window.speechSynthesis.speak(utt)
@@ -285,9 +352,7 @@ export default function App() {
               URL.revokeObjectURL(url)
               audioUrlRef.current = null
             }
-            if (myGen !== speechGenRef.current) return
-            setIsSpeaking(false)
-            if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+            finishAgentSpeech()
           }
           audio.onerror = () => {
             if (audioUrlRef.current === url) {
@@ -313,7 +378,7 @@ export default function App() {
     }
 
     playBrowserTts()
-  }, [ttsEnabled, ttsSupported, status, cloudVoiceEnabled, autoSilenceEnabled, clearSilenceCountdown, startSilenceCountdown, stopAllAudio])
+  }, [ttsEnabled, ttsSupported, status, cloudVoiceEnabled, clearSilenceCountdown, clearAutoListenTimer, startSilenceCountdown, stopAllAudio])
 
   const refreshDashboard = useCallback(() => {
     api.getDashboard().then(setDashboard).catch(() => {})
@@ -376,6 +441,10 @@ export default function App() {
     const sid = sessionIdRef.current
     if (!sid || !rawText.trim()) return
     clearSilenceCountdown()
+    clearAutoListenTimer()
+    if (isListeningRef.current) {
+      stopCaptureNow()
+    }
     if (isSpeaking) {
       await stopSpeechNow()
     }
@@ -393,7 +462,7 @@ export default function App() {
       endCall(true)
       refreshDashboard()
     }
-  }, [confidence, isObscured, isSpeaking, clearSilenceCountdown, stopSpeechNow, speakReply, refreshDashboard, endCall])
+  }, [confidence, isObscured, isSpeaking, clearSilenceCountdown, clearAutoListenTimer, stopCaptureNow, stopSpeechNow, speakReply, refreshDashboard, endCall])
 
   sendTurnRef.current = sendTurnText
 
@@ -408,6 +477,7 @@ export default function App() {
     const sid = sessionIdRef.current
     if (!sid) return
     clearSilenceCountdown()
+    stopCaptureNow()
     const r = await api.sendSilence(sid)
     if (sessionIdRef.current !== sid) return
     setSilenceCount(c => c + 1)
@@ -418,13 +488,14 @@ export default function App() {
       endCall(true)
       refreshDashboard()
     }
-  }, [clearSilenceCountdown, speakReply, endCall, refreshDashboard])
+  }, [clearSilenceCountdown, stopCaptureNow, speakReply, endCall, refreshDashboard])
 
   triggerSilenceRef.current = sendSilence
 
   const sendDrop = async () => {
     if (!sessionId) return
     clearSilenceCountdown()
+    stopCaptureNow()
     await api.sendDrop(sessionId)
     addMsg('agent', '[CALL DROPPED — state saved 30 min]')
     endCall(false)
@@ -437,25 +508,13 @@ export default function App() {
     addMsg('agent', `[INTERRUPT — local audio stopped in ${lat}ms]`)
   }
 
-  // Real microphone voice capture (Web Speech API zero-key primary + Gemini MediaRecorder fallback)
-  const toggleMic = async () => {
-    if (!callActive) return
+  // Real microphone voice capture (Web Speech API zero-key primary + Gemini MediaRecorder with VAD auto-stop)
+  const startListening = useCallback(async () => {
+    if (!sessionIdRef.current || isListeningRef.current || isTranscribingRef.current) return
     setVoiceError(null)
-    clearSilenceCountdown()
+    clearAutoListenTimer()
 
-    if (isListening) {
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop() } catch {}
-      }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.stop()
-      }
-      setIsListening(false)
-      setInterimText('')
-      return
-    }
-
-    // Barge-in immediately if agent is speaking when caller hits Mic
+    // Barge-in immediately if agent is speaking when caller starts speaking/listening
     if (isSpeaking) {
       const lat = await stopSpeechNow()
       addMsg('agent', `[BARGE-IN — local audio stopped in ${lat}ms]`)
@@ -463,6 +522,7 @@ export default function App() {
 
     const myCaptureGen = ++captureGenRef.current
     const activeSid = sessionIdRef.current
+    if (!activeSid) return
 
     const useGeminiMic = Boolean(status?.gemini_configured && cloudVoiceEnabled)
     if (!useGeminiMic && speechRecSupported) {
@@ -473,6 +533,8 @@ export default function App() {
       rec.continuous = false
 
       rec.onspeechstart = () => {
+        clearSilenceCountdown()
+        setVadSpeechDetected(true)
         if (ttsSupported && window.speechSynthesis.speaking) {
           stopSpeechNow()
         }
@@ -497,17 +559,25 @@ export default function App() {
         if (finalTx.trim()) {
           setInterimText('')
           setIsListening(false)
+          setVadSpeechDetected(false)
           sendTurnRef.current(finalTx.trim(), finalConf)
         }
       }
       rec.onerror = (ev: any) => {
         if (myCaptureGen !== captureGenRef.current) return
         setIsListening(false)
+        setVadSpeechDetected(false)
         setInterimText('')
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+          setHandsFreeMic(false)
+        }
         setVoiceError(`Mic error: ${ev.error}. You can type or use Gemini fallback.`)
       }
       rec.onend = () => {
-        if (myCaptureGen === captureGenRef.current) setIsListening(false)
+        if (myCaptureGen === captureGenRef.current) {
+          setIsListening(false)
+          setVadSpeechDetected(false)
+        }
       }
       recognitionRef.current = rec
       setIsListening(true)
@@ -515,41 +585,174 @@ export default function App() {
       return
     }
 
-    // Fallback: MediaRecorder -> /api/voice/transcribe (requires GEMINI_API_KEY)
+    // Gemini MediaRecorder with automatic Web Audio VAD silence-stop
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setHandsFreeMic(false)
+      setVoiceError('Microphone API unavailable in this browser context.')
+      return
+    }
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
       if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid) {
         stream.getTracks().forEach(t => t.stop())
         return
       }
       mediaStreamRef.current = stream
+      vadHasSpokenRef.current = false
+      manualMicStopRef.current = false
+
       const mr = new MediaRecorder(stream)
       const chunks: BlobPart[] = []
       mr.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data) }
+
+      // Setup Web Audio AnalyserNode for automatic end-of-speech detection
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+        if (AudioCtx) {
+          const ctx = new AudioCtx()
+          audioCtxRef.current = ctx
+          const src = ctx.createMediaStreamSource(stream)
+          const analyser = ctx.createAnalyser()
+          analyser.fftSize = 1024
+          src.connect(analyser)
+          const timeData = new Uint8Array(analyser.fftSize)
+
+          const startedAt = performance.now()
+          let noiseFloor = 0.012
+          let lastSpeechAt = startedAt
+
+          vadIntervalRef.current = window.setInterval(() => {
+            if (myCaptureGen !== captureGenRef.current || mr.state !== 'recording') return
+            analyser.getByteTimeDomainData(timeData)
+            let sumSq = 0
+            for (let i = 0; i < timeData.length; i++) {
+              const v = (timeData[i] - 128) / 128
+              sumSq += v * v
+            }
+            const rms = Math.sqrt(sumSq / timeData.length)
+            setMicLevel(Math.min(1, rms * 10))
+
+            const now = performance.now()
+            const elapsed = now - startedAt
+            if (elapsed < 250) {
+              noiseFloor = Math.min(0.035, Math.max(0.005, noiseFloor * 0.7 + rms * 0.3))
+              return
+            }
+
+            const threshold = Math.max(0.018, noiseFloor * 2.5)
+            if (rms >= threshold) {
+              if (!vadHasSpokenRef.current) {
+                vadHasSpokenRef.current = true
+                setVadSpeechDetected(true)
+                clearSilenceCountdown()
+              }
+              lastSpeechAt = now
+            } else {
+              // Slowly track ambient noise floor while silent before speech
+              if (!vadHasSpokenRef.current) {
+                noiseFloor = Math.min(0.035, Math.max(0.005, noiseFloor * 0.92 + rms * 0.08))
+              }
+            }
+
+            if (vadHasSpokenRef.current && now - lastSpeechAt >= VAD_SILENCE_STOP_MS) {
+              stopVadMonitor()
+              if (mr.state === 'recording') mr.stop()
+              return
+            }
+
+            if (!vadHasSpokenRef.current && elapsed >= VAD_NO_SPEECH_IDLE_MS) {
+              stopVadMonitor()
+              if (mr.state === 'recording') mr.stop()
+              return
+            }
+
+            if (elapsed >= VAD_MAX_UTTERANCE_MS) {
+              stopVadMonitor()
+              if (mr.state === 'recording') mr.stop()
+            }
+          }, 50)
+        }
+      } catch {
+        // If Web Audio analyser fails, manual Stop Mic still works cleanly
+      }
+
       mr.onstop = async () => {
+        stopVadMonitor()
         stream.getTracks().forEach(t => t.stop())
         if (mediaStreamRef.current === stream) mediaStreamRef.current = null
         setIsListening(false)
         if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid) return
+
+        const shouldTranscribe = vadHasSpokenRef.current || manualMicStopRef.current
+        vadHasSpokenRef.current = false
+        manualMicStopRef.current = false
+        if (!shouldTranscribe) return
+
         const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
         if (blob.size === 0) return
+
         const ctrl = new AbortController()
         asrAbortRef.current = ctrl
+        setIsTranscribing(true)
         try {
           const res = await api.transcribeAudio(blob, sessionLangRef.current, ctrl.signal)
           if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid || ctrl.signal.aborted) return
-          if (res.text) await sendTurnRef.current(res.text, res.confidence, res.is_obscured)
+          if (res.text) {
+            await sendTurnRef.current(res.text, res.confidence, res.is_obscured)
+          } else if (handsFreeMicRef.current && sessionIdRef.current === activeSid) {
+            startListeningRef.current()
+          }
         } catch {
           if (myCaptureGen !== captureGenRef.current || ctrl.signal.aborted) return
-          setVoiceError('Browser SpeechRecognition unavailable & GEMINI_API_KEY not set.')
+          setVoiceError('Could not catch speech — speak again or type below.')
+          if (handsFreeMicRef.current && sessionIdRef.current === activeSid) {
+            if (autoSilenceEnabledRef.current) startSilenceCountdown()
+          }
+        } finally {
+          if (asrAbortRef.current === ctrl) asrAbortRef.current = null
+          setIsTranscribing(false)
         }
       }
+
       mediaRecorderRef.current = mr
       setIsListening(true)
       mr.start()
     } catch {
-      setVoiceError('Microphone permission denied or unavailable.')
+      stopVadMonitor()
+      setHandsFreeMic(false)
+      setVoiceError('Microphone permission denied or unavailable — switched to manual/text mode.')
     }
+  }, [status, cloudVoiceEnabled, speechRecSupported, ttsSupported, isSpeaking, clearAutoListenTimer, clearSilenceCountdown, stopSpeechNow, stopVadMonitor, startSilenceCountdown])
+
+  startListeningRef.current = startListening
+
+  const toggleMic = async () => {
+    if (!callActive) return
+    setVoiceError(null)
+    clearSilenceCountdown()
+
+    if (isListening) {
+      stopVadMonitor()
+      manualMicStopRef.current = true
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop() } catch {}
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop()
+      }
+      setIsListening(false)
+      setInterimText('')
+      return
+    }
+
+    await startListening()
   }
 
   const doReset = async () => {
@@ -606,13 +809,20 @@ export default function App() {
               ? 'Gemini Key Configured (SMS stays in simulator)'
               : 'Add GEMINI_API_KEY in .env for Cloud Voice'}
         </span>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'center' }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' as const }}>
           {status?.gemini_configured && (
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
               <input type="checkbox" checked={cloudVoiceEnabled} onChange={e => setCloudVoiceEnabled(e.target.checked)} />
               ✨ Gemini Voice
             </label>
           )}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+            <input type="checkbox" checked={handsFreeMic} onChange={e => {
+              setHandsFreeMic(e.target.checked)
+              if (!e.target.checked) clearAutoListenTimer()
+            }} />
+            🎧 Hands-Free Mic
+          </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
             <input type="checkbox" checked={ttsEnabled} onChange={e => {
               setTtsEnabled(e.target.checked)
@@ -637,7 +847,12 @@ export default function App() {
           Native-Language Voice Agent (Hindi · Hinglish · Tamil)
         </span>
         {isSpeaking && <span style={style.tag(C.green)}>🔊 Speaking…</span>}
-        {isListening && <span style={style.tag(C.red)}>🎤 Listening ({bcp47ForLang(session?.language || 'hi')})…</span>}
+        {isListening && (
+          <span style={style.tag(vadSpeechDetected ? C.green : C.red)}>
+            🎤 {vadSpeechDetected ? 'Speech detected · auto-send on pause' : `Listening (${bcp47ForLang(session?.language || 'hi')})…`}
+          </span>
+        )}
+        {isTranscribing && <span style={style.tag(C.accent)}>⏳ Transcribing…</span>}
         {silenceCountdownMs !== null && (
           <span style={style.tag(C.amber)}>
             ⏳ Silence timeout in {(silenceCountdownMs / 1000).toFixed(1)}s
@@ -651,7 +866,7 @@ export default function App() {
       {/* Body */}
       <div style={style.body}>
         {/* Left: Call Simulator + Live Mic */}
-        <div style={{ ...style.col, width: 390, minWidth: 330, borderRight: `1px solid ${C.border}` }}>
+        <div style={{ ...style.col, flex: '1 1 340px', maxWidth: 420, minWidth: 300, borderRight: `1px solid ${C.border}` }}>
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Caller Persona</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
@@ -695,7 +910,7 @@ export default function App() {
                     style={style.btn(isListening ? C.red : C.accent)}
                     onClick={toggleMic}
                   >
-                    {isListening ? '⏹ Stop Mic' : '🎤 Speak'}
+                    {isListening ? '⏹ Send Now' : '🎤 Speak'}
                   </button>
                   <button style={style.btn(C.red)} onClick={sendDrop}>📵 Drop Call</button>
                   <button style={style.btn(C.amber)} onClick={sendSilence}>⏱ 5s Silence</button>
@@ -703,6 +918,24 @@ export default function App() {
                 </>
               )}
             </div>
+
+            {isListening && (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ height: 5, borderRadius: 3, background: C.input, overflow: 'hidden', border: `1px solid ${C.border}` }}>
+                  <div style={{
+                    height: '100%',
+                    width: `${Math.round(micLevel * 100)}%`,
+                    background: vadSpeechDetected ? C.green : C.accent,
+                    transition: 'width 60ms linear',
+                  }} />
+                </div>
+                <div style={{ fontSize: 10, color: C.muted, marginTop: 4 }}>
+                  {vadSpeechDetected
+                    ? 'Speech heard — stops & sends automatically after ~1.1s pause'
+                    : 'Speak naturally — auto-detects speech & pause'}
+                </div>
+              </div>
+            )}
 
             {voiceError && (
               <div style={{ marginTop: 6, fontSize: 11, color: C.red }}>{voiceError}</div>
@@ -741,12 +974,12 @@ export default function App() {
           </div>
 
           {/* Chat transcript + Quick Sample Chips */}
-          <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
+          <div style={{ ...style.panel, flex: 1, minHeight: 260, overflow: 'hidden' }}>
             <div style={style.panelTitle}>Conversation — {selectedPersona.name}</div>
             <div ref={chatRef} style={{ flex: 1, overflowY: 'auto' as const, display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
               {messages.length === 0 && (
                 <div style={{ color: C.muted, fontSize: 12, textAlign: 'center', marginTop: 20 }}>
-                  Press "Start / Redial", then click 🎤 Speak or type below
+                  Press "Start / Redial", then speak naturally or type below
                 </div>
               )}
               {messages.map((m, i) => (
@@ -774,8 +1007,15 @@ export default function App() {
                 </div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
                   <input ref={inputRef} style={style.input} value={inputText}
-                    onFocus={clearSilenceCountdown}
-                    onChange={e => { setInputText(e.target.value); clearSilenceCountdown() }}
+                    onFocus={() => {
+                      clearSilenceCountdown()
+                      if (isListening) stopCaptureNow()
+                    }}
+                    onChange={e => {
+                      setInputText(e.target.value)
+                      clearSilenceCountdown()
+                      if (isListening) stopCaptureNow()
+                    }}
                     onKeyDown={handleKeyDown}
                     placeholder={`Speak or type as ${selectedPersona.name}…`} />
                   <button style={style.btn()} onClick={sendTurn}>Send</button>
@@ -786,7 +1026,7 @@ export default function App() {
         </div>
 
         {/* Centre: Live status + SMS Simulator */}
-        <div style={{ ...style.col, flex: 1, minWidth: 0 }}>
+        <div style={{ ...style.col, flex: '2 1 420px', minWidth: 300 }}>
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Live Call Status</div>
             {session ? (
@@ -811,12 +1051,12 @@ export default function App() {
 
           <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
-            <div style={{ display: 'flex', gap: 8, flex: 1, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', gap: 8, flex: 1, flexWrap: 'wrap' as const, overflowY: 'auto' as const }}>
               {displaySmsCallers.map(p => {
                 const callerSms = smsByPhone[p.phone]
                 return (
-                  <div key={p.phone} style={{ flex: 1, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 6, display: 'flex', justifyContent: 'space-between' }}>
+                  <div key={p.phone} style={{ flex: '1 1 160px', minWidth: 150, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 8, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: p.color, marginBottom: 6, display: 'flex', justifyContent: 'space-between', gap: 4, flexWrap: 'wrap' as const }}>
                       <span>{p.name} ({p.lang})</span>
                       <span style={{ color: C.muted, fontSize: 10 }}>{p.phone}</span>
                     </div>
@@ -838,8 +1078,8 @@ export default function App() {
         </div>
 
         {/* Right: Receipts, Drafts, Callbacks */}
-        <div style={{ ...style.col, width: 320, minWidth: 260, borderLeft: `1px solid ${C.border}` }}>
-          <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
+        <div style={{ ...style.col, flex: '1 1 280px', minWidth: 260, borderLeft: `1px solid ${C.border}` }}>
+          <div style={{ ...style.panel, flex: 1, minHeight: 200, overflow: 'hidden' }}>
             <div style={style.panelTitle}>🧾 Receipts ({receipts.length})</div>
             <div style={{ flex: 1, overflowY: 'auto' as const }}>
               {receipts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No receipts yet</div>}
