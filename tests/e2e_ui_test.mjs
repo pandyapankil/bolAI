@@ -5,7 +5,16 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 
 const require = createRequire(import.meta.url)
-const { chromium } = require('../frontend/node_modules/playwright')
+let chromium
+try {
+  ({ chromium } = require('./node_modules/playwright'))
+} catch {
+  try {
+    ({ chromium } = require('../frontend/node_modules/playwright'))
+  } catch {
+    ({ chromium } = require('playwright'))
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SCREENSHOT_DIR = path.resolve(__dirname, '../artifacts/e2e_screenshots')
@@ -81,6 +90,13 @@ async function runE2ETests() {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01_initial_state.png') })
     logStep('RESET_DEMO', true, 'Clean demo state confirmed')
 
+    // Enable QA Simulator drawer for automated quick-chip testing
+    const qaBtn = page.locator('button:has-text("QA Simulator Off")')
+    if (await qaBtn.isVisible()) {
+      await qaBtn.click()
+      await page.waitForTimeout(200)
+    }
+
     // 2. Scenario 1: Ramesh Ride Booking Flow (Hindi)
     console.log('\n--- Scenario 1: Ramesh Ride Booking Flow (Hindi) ---')
     await page.click('button:has-text("Ramesh")')
@@ -98,22 +114,22 @@ async function runE2ETests() {
     logStep('RAMESH_INTENT', true, 'Intent submitted: "Auto book karna hai"')
 
     // Turn 2: Mandir (pickup)
-    await page.click('button:has-text("Mandir")')
+    await page.click('button:text-is("Mandir")')
     await waitForAgentSpeech(page, 'Ask Destination')
     logStep('RAMESH_PICKUP', true, 'Pickup landmark provided: "Mandir"')
 
     // Turn 3: Railway Station (drop)
-    await page.click('button:has-text("Railway Station")')
+    await page.click('button:text-is("Railway Station")')
     await waitForAgentSpeech(page, 'Quote Vehicles')
     logStep('RAMESH_DROP', true, 'Destination landmark provided: "Railway Station"')
 
     // Turn 4: Auto (vehicle selection)
-    await page.click('button:has-text("Auto")')
+    await page.click('button:text-is("Auto")')
     await waitForAgentSpeech(page, 'Read-Back Confirmation')
     logStep('RAMESH_VEHICLE', true, 'Vehicle quoted and selected: "Auto"')
 
     // Turn 5: Haan (confirmation)
-    await page.click('button:has-text("Haan")')
+    await page.click('button:text-is("Haan")')
     await waitForAgentSpeech(page, 'Booking Confirmation & Receipt')
     logStep('RAMESH_CONFIRM', true, 'Booking confirmed with "Haan"')
 
@@ -147,7 +163,7 @@ async function runE2ETests() {
     logStep('LAKSHMI_INTENT', true, 'Tamil food intent started')
 
     // Delivery area: Mandir
-    await page.click('button:has-text("Mandir")')
+    await page.click('button:text-is("Mandir")')
     await waitForAgentSpeech(page, 'Tamil List Restaurants')
     logStep('LAKSHMI_AREA', true, 'Delivery area selected: Mandir')
 
@@ -162,15 +178,15 @@ async function runE2ETests() {
     logStep('LAKSHMI_ITEM', true, 'Item added: 1 thali')
 
     // Done adding items: haan
-    await page.click('button:has-text("haan")')
+    await page.click('button:text-is("haan")')
     await waitForAgentSpeech(page, 'Tamil Ask Delivery Address')
 
     // Delivery address: Sai Baba Mandir
-    await page.click('button:has-text("Sai Baba Mandir")')
+    await page.click('button:text-is("Sai Baba Mandir")')
     await waitForAgentSpeech(page, 'Tamil Read-Back Confirm Address')
 
     // Confirm address & order: ஆம்
-    await page.click('button:has-text("ஆம்")')
+    await page.click('button:text-is("ஆம்")')
     await waitForAgentSpeech(page, 'Tamil Food Confirmation & Receipt')
 
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03_lakshmi_food_ordered.png') })
@@ -192,7 +208,7 @@ async function runE2ETests() {
 
     await page.click('button:has-text("Ride chahiye, ghar se")')
     await waitForAgentSpeech(page, 'Vishal Ask Pickup')
-    await page.click('button:has-text("Mandir")')
+    await page.click('button:text-is("Mandir")')
     await waitForAgentSpeech(page, 'Vishal Ask Drop')
 
     // Drop call mid-way

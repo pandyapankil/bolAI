@@ -489,32 +489,45 @@ def silence_goodbye(lang: str) -> str:
 
 def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
     if flow == "ride_flow":
-        pickup = slots.get("pickup", "?")
-        destination = slots.get("destination", "?")
+        pickup = slots.get("pickup")
+        destination = slots.get("destination")
+        details = []
+        if pickup:
+            details.append(f"Pickup: {pickup}")
+        if destination:
+            label = "Drop" if lang == "hinglish" else "Destination"
+            details.append(f"{label}: {destination}")
+        detail_line = f"\n{', '.join(details)}." if details else ""
         if lang == "ta":
             return (
-                f"Namaste! வணக்கம்! உங்கள் பழைய சவாரி request இருக்கிறது.\n"
-                f"Pickup: {pickup}, Destination: {destination}.\n"
+                f"Namaste! வணக்கம்! உங்கள் பழைய சவாரி request இருக்கிறது."
+                f"{detail_line}\n"
                 f"தொடரட்டுமா?"
             )
         if lang == "hinglish":
             return (
-                f"Namaste! வணக்கம்! Aapki pehli ride request mili.\n"
-                f"Pickup: {pickup}, Drop: {destination}.\n"
+                f"Namaste! வணக்கம்! Aapki pehli ride request mili."
+                f"{detail_line}\n"
                 f"Continue karein?"
             )
         return (
-            f"Namaste! வணக்கம்! Aapki pehle wali request mili.\n"
-            f"Pickup: {pickup}, Destination: {destination}.\n"
+            f"Namaste! வணக்கம்! Aapki pehle wali request mili."
+            f"{detail_line}\n"
             f"Jaari rakhein?"
         )
     if flow == "food_flow":
-        restaurant = slots.get("restaurant", "?")
+        restaurant = slots.get("restaurant")
         if lang == "ta":
-            return f"Namaste! வணக்கம்! உங்கள் {restaurant} order இருக்கிறது. தொடரட்டுமா?"
+            if restaurant:
+                return f"Namaste! வணக்கம்! உங்கள் {restaurant} order இருக்கிறது. தொடரட்டுமா?"
+            return "Namaste! வணக்கம்! உங்கள் பழைய உணவு order இருக்கிறது. தொடரட்டுமா?"
         if lang == "hinglish":
-            return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Continue karein?"
-        return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Jaari rakhein?"
+            if restaurant:
+                return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Continue karein?"
+            return "Namaste! வணக்கம்! Aapka pehla food order tha. Continue karein?"
+        if restaurant:
+            return f"Namaste! வணக்கம்! Aapka {restaurant} order tha. Jaari rakhein?"
+        return "Namaste! வணக்கம்! Aapka pehla khane ka order tha. Jaari rakhein?"
     if flow == "paperwork_flow":
         if lang == "ta":
             return "Namaste! வணக்கம்! Ration card renewal form தொடரட்டுமா?"

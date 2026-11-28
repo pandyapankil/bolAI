@@ -73,10 +73,16 @@ function spaceAlnumChars(code: string): string {
     .join(', ')
 }
 
-function cleanTextForSpeech(text: string): string {
-  return text
+function cleanTextForSpeech(text: string, lang: string = 'hi'): string {
+  let out = text
     .replace(/\[SMS Receipt\]/gi, '')
     .replace(/\[DEMO Receipt\]/gi, '')
+  if (lang === 'ta') {
+    out = out.replace(/Namaste!\s*/gi, '')
+  } else {
+    out = out.replace(/வணக்கம்!\s*/g, '')
+  }
+  return out
     .replace(/\b[A-Z]{2}\d{1,2}\s+[A-Z]{1,3}\s+\d{3,4}\b/g, m => spaceAlnumChars(m))
     .replace(/\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b/g, m => spaceAlnumChars(m))
     .replace(/₹(\d+)/g, '$1 rupees')
@@ -114,7 +120,8 @@ export default function App() {
   const [ttsEnabled, setTtsEnabled] = useState(true)
   const [autoSilenceEnabled, setAutoSilenceEnabled] = useState(true)
   const [cloudVoiceEnabled, setCloudVoiceEnabled] = useState(true)
-  const [handsFreeMic, setHandsFreeMic] = useState(true)
+  const [handsFreeMic, setHandsFreeMic] = useState(false)
+  const [showQaTools, setShowQaTools] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [isListening, setIsListening] = useState(false)
   const [isTranscribing, setIsTranscribing] = useState(false)
@@ -144,7 +151,7 @@ export default function App() {
   const silenceIntervalRef = useRef<number | null>(null)
   const sessionIdRef = useRef<string | null>(null)
   const sessionLangRef = useRef<string>('hi')
-  const handsFreeMicRef = useRef<boolean>(true)
+  const handsFreeMicRef = useRef<boolean>(false)
   const autoSilenceEnabledRef = useRef<boolean>(true)
   const isListeningRef = useRef<boolean>(false)
   const isTranscribingRef = useRef<boolean>(false)
@@ -301,7 +308,7 @@ export default function App() {
       finishAgentSpeech()
       return
     }
-    const spoken = cleanTextForSpeech(text)
+    const spoken = cleanTextForSpeech(text, lang)
     if (!spoken) {
       finishAgentSpeech()
       return
@@ -334,7 +341,7 @@ export default function App() {
       window.speechSynthesis.speak(utt)
     }
 
-    if (status?.gemini_configured && cloudVoiceEnabled) {
+    if (cloudVoiceEnabled) {
       const controller = new AbortController()
       speakAbortRef.current = controller
       setIsSpeaking(true)
@@ -568,10 +575,14 @@ export default function App() {
         setIsListening(false)
         setVadSpeechDetected(false)
         setInterimText('')
-        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed' || ev.error === 'network') {
           setHandsFreeMic(false)
         }
-        setVoiceError(`Mic error: ${ev.error}. You can type or use Gemini fallback.`)
+        setVoiceError(
+          ev.error === 'network'
+            ? 'Browser Speech API unavailable in this browser — type below or add GEMINI_API_KEY in .env for cloud mic.'
+            : `Mic error: ${ev.error}. You can speak again or type below.`
+        )
       }
       rec.onend = () => {
         if (myCaptureGen === captureGenRef.current) {
@@ -582,6 +593,12 @@ export default function App() {
       recognitionRef.current = rec
       setIsListening(true)
       rec.start()
+      return
+    }
+
+    if (!useGeminiMic) {
+      setHandsFreeMic(false)
+      setVoiceError('Browser Speech Recognition is unsupported here — type below or add GEMINI_API_KEY in .env for cloud mic.')
       return
     }
 
@@ -773,7 +790,9 @@ export default function App() {
   const callbacks: any[] = dashboard?.callbacks || []
 
   const activeSmsPhones = Object.keys(smsByPhone)
-  const displaySmsCallers = PERSONAS.map(p => ({
+  const displaySmsCallers = PERSONAS.filter(
+    p => !p.isNew || selectedPersona.isNew || (smsByPhone[customPhone]?.messages?.length > 0)
+  ).map(p => ({
     name: p.name,
     phone: p.isNew ? customPhone : p.phone,
     lang: p.lang,
@@ -800,22 +819,20 @@ export default function App() {
             ? 'Gemini Voice Active · Twilio PSTN Configured (Unverified)'
             : status?.gemini_configured && cloudVoiceEnabled
               ? 'Gemini Cloud Voice Active (Gemini ASR + Native HI/TA TTS)'
-              : 'Browser Voice Mode (Web Speech ASR/TTS · Zero Keys Required)'}
+              : 'Keyless Voice Mode (Neural TTS · Browser Mic ASR · Zero API Keys)'}
         </span>
         <span style={{ color: '#bfdbfe' }}>
           {status?.twilio_configured
             ? 'Twilio Configured (Unverified PSTN)'
             : status?.gemini_configured
               ? 'Gemini Key Configured (SMS stays in simulator)'
-              : 'Add GEMINI_API_KEY in .env for Cloud Voice'}
+              : 'Add GEMINI_API_KEY in .env for Gemini Live Cloud ASR/TTS'}
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' as const }}>
-          {status?.gemini_configured && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-              <input type="checkbox" checked={cloudVoiceEnabled} onChange={e => setCloudVoiceEnabled(e.target.checked)} />
-              ✨ Gemini Voice
-            </label>
-          )}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+            <input type="checkbox" checked={cloudVoiceEnabled} onChange={e => setCloudVoiceEnabled(e.target.checked)} />
+            {status?.gemini_configured ? '✨ Gemini Voice' : '🗣 Neural TTS'}
+          </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
             <input type="checkbox" checked={handsFreeMic} onChange={e => {
               setHandsFreeMic(e.target.checked)
@@ -858,9 +875,21 @@ export default function App() {
             ⏳ Silence timeout in {(silenceCountdownMs / 1000).toFixed(1)}s
           </span>
         )}
-        <button style={{ ...style.btn(C.red), marginLeft: 'auto', fontSize: 11 }} onClick={doReset}>
-          Reset Demo
-        </button>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            style={{
+              ...style.btn(showQaTools ? C.accent : '#334155'),
+              fontSize: 11,
+              border: `1px solid ${showQaTools ? C.accent : C.border}`,
+            }}
+            onClick={() => setShowQaTools(v => !v)}
+          >
+            🛠 QA Simulator {showQaTools ? 'On' : 'Off'}
+          </button>
+          <button style={{ ...style.btn(C.red), fontSize: 11 }} onClick={doReset}>
+            Reset Demo
+          </button>
+        </div>
       </div>
 
       {/* Body */}
@@ -913,7 +942,7 @@ export default function App() {
                     {isListening ? '⏹ Send Now' : '🎤 Speak'}
                   </button>
                   <button style={style.btn(C.red)} onClick={sendDrop}>📵 Drop Call</button>
-                  <button style={style.btn(C.amber)} onClick={sendSilence}>⏱ 5s Silence</button>
+                  {showQaTools && <button style={style.btn(C.amber)} onClick={sendSilence}>⏱ 5s Silence</button>}
                   <button style={style.btn('#334155')} onClick={sendInterrupt}>✋ Interrupt</button>
                 </>
               )}
@@ -946,8 +975,8 @@ export default function App() {
               </div>
             )}
 
-            {callActive && (
-              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column' as const, gap: 6 }}>
+            {callActive && showQaTools && (
+              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column' as const, gap: 6, paddingTop: 8, borderTop: `1px solid ${C.border}` }}>
                 <label style={{ fontSize: 11, color: C.muted }}>
                   Simulated ASR Confidence: <strong style={{ color: confidence < 0.7 ? C.red : C.green }}>{confidence.toFixed(2)}</strong>
                 </label>
@@ -965,9 +994,9 @@ export default function App() {
 
             <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' as const }}>
               {silenceCount > 0 && <span style={style.tag(C.amber)}>Silence ×{silenceCount}</span>}
-              {interruptLatency !== null && (
-                <span style={style.tag(interruptLatency < 300 ? C.green : C.red)}>
-                  Audio stop {interruptLatency}ms {interruptLatency < 300 ? '✓ <300ms' : '✗ >300ms'}
+              {showQaTools && interruptLatency !== null && (
+                <span style={style.tag(C.accent)}>
+                  Client stop {interruptLatency}ms
                 </span>
               )}
             </div>
@@ -994,17 +1023,19 @@ export default function App() {
 
             {callActive && (
               <>
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' as const, marginTop: 6 }}>
-                  {selectedPersona.samples.map((s, idx) => (
-                    <button
-                      key={idx}
-                      style={{ ...style.btn('#334155'), fontSize: 10, padding: '3px 7px' }}
-                      onClick={() => sendTurnText(s)}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
+                {showQaTools && (
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' as const, marginTop: 6 }}>
+                    {selectedPersona.samples.map((s, idx) => (
+                      <button
+                        key={idx}
+                        style={{ ...style.btn('#334155'), fontSize: 10, padding: '3px 7px' }}
+                        onClick={() => sendTurnText(s)}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
                   <input ref={inputRef} style={style.input} value={inputText}
                     onFocus={() => {
@@ -1033,7 +1064,7 @@ export default function App() {
               <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' as const, fontSize: 12 }}>
                 <div><span style={{ color: C.muted }}>State: </span>{stateBadge(session.state)}</div>
                 <div><span style={{ color: C.muted }}>Lang: </span>{langBadge(session.language)}</div>
-                <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{session.sub_step}</code></div>
+                {showQaTools && <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: '#0f172a', padding: '2px 6px', borderRadius: 4 }}>{session.sub_step}</code></div>}
                 {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span><strong>{session.pickup}</strong></div>}
                 {session.destination && <div><span style={{ color: C.muted }}>Drop: </span><strong>{session.destination}</strong></div>}
                 {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_type}</strong></div>}

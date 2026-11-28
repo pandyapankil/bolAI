@@ -186,8 +186,25 @@ def test_voice_speak_key_gating_and_wav_header_offline(monkeypatch):
 
     body = json.dumps({"text": "Namaste", "language": "hi"}).encode("utf-8")
 
-    # 1. Keyless mode -> 503
+    # 1a. Keyless mode with zero-key edge-tts available -> 200 audio/mpeg
+    async def _fake_edge_tts(text: str, language_hint: str = "hi"):
+        return b"ID3-fake-mp3-bytes"
+
     monkeypatch.setattr(config, "GEMINI_CONFIGURED", False)
+    monkeypatch.setattr(gl, "GEMINI_CONFIGURED", False)
+    monkeypatch.setattr(gl, "synthesize_speech_edge_tts", _fake_edge_tts)
+    status_edge, hdrs_edge, body_edge = asyncio.run(
+        _asgi_request("POST", "/api/voice/speak", body, [(b"content-type", b"application/json")])
+    )
+    assert status_edge == 200
+    assert "audio/mpeg" in hdrs_edge.get("content-type", "")
+    assert body_edge == b"ID3-fake-mp3-bytes"
+
+    # 1b. Keyless mode when edge-tts is offline/unavailable -> 503
+    async def _no_edge_tts(text: str, language_hint: str = "hi"):
+        return None
+
+    monkeypatch.setattr(gl, "synthesize_speech_edge_tts", _no_edge_tts)
     status_no_key, _, body_no_key = asyncio.run(
         _asgi_request("POST", "/api/voice/speak", body, [(b"content-type", b"application/json")])
     )

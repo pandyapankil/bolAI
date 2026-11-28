@@ -201,12 +201,7 @@ class SpeakRequest(BaseModel):
 
 @app.post("/api/voice/speak")
 async def api_voice_speak(request: Request, req: SpeakRequest):
-    """Key-gated Gemini native audio TTS endpoint returning WAV audio bytes."""
-    if not config.GEMINI_CONFIGURED:
-        raise HTTPException(
-            status_code=503,
-            detail="GEMINI_API_KEY not configured — use browser speech synthesis or set GEMINI_API_KEY",
-        )
+    """Neural TTS endpoint: uses Gemini TTS when keyed, or zero-key edge-tts fallback."""
     _enforce_voice_rate_limit(request)
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Text must not be empty")
@@ -214,6 +209,11 @@ async def api_voice_speak(request: Request, req: SpeakRequest):
         raise HTTPException(status_code=413, detail="Text exceeds 1000 character limit")
     res = await synthesize_speech_with_fallback(req.text, language_hint=req.language)
     if not res:
+        if not config.GEMINI_CONFIGURED:
+            raise HTTPException(
+                status_code=503,
+                detail="GEMINI_API_KEY not configured and edge-tts unavailable — use browser speech synthesis",
+            )
         raise HTTPException(status_code=502, detail="Gemini TTS failed")
     audio_bytes, media_type = res
     return Response(content=audio_bytes, media_type=media_type)

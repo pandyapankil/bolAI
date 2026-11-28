@@ -250,7 +250,12 @@ async def synthesize_speech_edge_tts(text: str, language_hint: str = "hi") -> Op
     try:
         import edge_tts
         voice = "ta-IN-ValluvarNeural" if language_hint == "ta" else "hi-IN-MadhurNeural"
-        comm = edge_tts.Communicate(text.strip(), voice)
+        spoken_text = text.strip()
+        if language_hint == "ta":
+            spoken_text = spoken_text.replace("Namaste!", "").strip()
+        else:
+            spoken_text = spoken_text.replace("வணக்கம்!", "").strip()
+        comm = edge_tts.Communicate(spoken_text or text.strip(), voice)
         chunks = []
         async for chunk in comm.stream():
             if chunk.get("type") == "audio":

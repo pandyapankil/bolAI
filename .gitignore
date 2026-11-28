@@ -25,6 +25,7 @@ tests.xml
 
 # Node / Frontend
 frontend/node_modules/
+tests/node_modules/
 frontend/dist/
 .npm
 

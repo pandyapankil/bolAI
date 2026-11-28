@@ -828,8 +828,7 @@ class DialogueEngine:
                 },
                 "receipt_text": receipt_text,
             }
-            full_reply = booked_reply + "\n\n" + receipt_text
-            return self._reply_turn(full_reply, session, receipt=receipt, sms=receipt_text)
+            return self._reply_turn(booked_reply, session, receipt=receipt, sms=receipt_text)
 
         if nlu.is_negative(text):
             updated = self._apply_ride_correction(session, text)
@@ -1002,8 +1001,7 @@ class DialogueEngine:
                     },
                     "receipt_text": receipt_text,
                 }
-                full_reply = ordered_reply + "\n\n" + receipt_text
-                return self._reply_turn(full_reply, session, receipt=receipt, sms=receipt_text)
+                return self._reply_turn(ordered_reply, session, receipt=receipt, sms=receipt_text)
 
             if nlu.is_negative(text):
                 lower = text.lower()
@@ -1140,9 +1138,8 @@ class DialogueEngine:
             "helpline": p["helpline"],
             "status": "saved_demo",
         }
-        full_reply = reply + "\n\n" + receipt_text
         return self._reply_turn(
-            full_reply, session,
+            reply, session,
             receipt=receipt, sms=receipt_text, ration_draft=ration_draft,
         )
 

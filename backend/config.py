@@ -60,5 +60,5 @@ BANNER_TEXT: str = (
     if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
     else "Gemini Voice configured (Twilio optional)"
     if GEMINI_CONFIGURED
-    else "Key not set — add keys in .env to enable live voice"
+    else "Key not set — keyless voice mode active (add GEMINI_API_KEY in .env for Gemini Cloud)"
 )
