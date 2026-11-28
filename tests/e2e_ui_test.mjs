@@ -56,12 +56,12 @@ async function runE2ETests() {
       '--disable-setuid-sandbox',
       '--autoplay-policy=no-user-gesture-required',
       '--enable-features=AudioServiceOutOfProcess',
-      '--window-size=1440,920',
-      '--window-position=80,40',
+      '--window-size=1380,760',
+      '--window-position=40,24',
     ],
   })
   const context = await browser.newContext({
-    viewport: { width: 1440, height: 860 },
+    viewport: isHeadful ? null : { width: 1360, height: 680 },
     permissions: ['microphone'],
   })
   const page = await context.newPage()
@@ -98,6 +98,13 @@ async function runE2ETests() {
         const r = el.getBoundingClientRect()
         if (r.top < -2 || r.bottom > vh + 2 || r.height < (sel.includes('live-status') ? 40 : 120)) {
           issues.push(`${sel}(${Math.round(r.top)}..${Math.round(r.bottom)},h=${Math.round(r.height)}/${vh})`)
+        }
+      }
+      const sendBtn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Send')
+      if (sendBtn) {
+        const sr = sendBtn.getBoundingClientRect()
+        if (sr.bottom > vh + 2 || sr.height < 20) {
+          issues.push(`sendBtn(${Math.round(sr.top)}..${Math.round(sr.bottom)}/${vh})`)
         }
       }
       return issues

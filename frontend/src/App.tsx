@@ -13,8 +13,8 @@ const FONT_STACK = "'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple
 
 const style = {
   root: { fontFamily: FONT_STACK },
-  banner: (hasVoice: boolean) => ({ background: hasVoice ? '#14532d' : '#1e3a8a', color: '#fff', padding: '6px 16px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0 }),
-  header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '8px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const, flexShrink: 0 },
+  banner: (hasVoice: boolean) => ({ background: hasVoice ? '#14532d' : '#1e3a8a', color: '#fff', padding: '4px 14px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0 }),
+  header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '6px 16px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0 },
   body: { },
   col: { },
   panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 0, padding: '8px 10px', display: 'flex', flexDirection: 'column' as const },
@@ -1023,7 +1023,7 @@ export default function App() {
               <span>Caller Persona</span>
               {!selectedPersona.isNew && <span style={{ color: C.text, fontWeight: 600, fontSize: 11 }}>{selectedPersona.phone}</span>}
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' as const }}>
               {PERSONAS.map(p => (
                 <button
                   key={p.phone}
@@ -1031,12 +1031,12 @@ export default function App() {
                     ...style.btn(p.name === selectedPersona.name ? p.color : C.border),
                     color: p.name === selectedPersona.name ? '#fff' : C.muted,
                     border: `1px solid ${p.color}`,
-                    fontSize: 12,
-                    padding: '5px 9px',
+                    fontSize: 11,
+                    padding: '4px 7px',
                   }}
                   onClick={() => setSelectedPersona(p)}
                 >
-                  {p.name} <span style={{ opacity: 0.75, fontSize: 10 }}>{p.lang}</span>
+                  {p.name} <span style={{ opacity: 0.75, fontSize: 9.5 }}>{p.lang}</span>
                 </button>
               ))}
             </div>
@@ -1201,7 +1201,7 @@ export default function App() {
             )}
           </div>
 
-          <div data-testid="sms-panel" style={{ ...style.panel, flex: '0.95 1 0', minHeight: 150, overflow: 'hidden' }}>
+          <div data-testid="sms-panel" style={{ ...style.panel, flex: '0.9 1 0', minHeight: 120, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
             <div className="bolai-sms-grid">
               {displaySmsCallers.map(p => {
