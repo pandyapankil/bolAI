@@ -44,10 +44,12 @@ class DialogueSession:
 
     # Paperwork
     paper_field_index: int = 0        # which of 5 fields we're confirming
+    paper_editing_field: bool = False
+    paperwork_overrides: dict = field(default_factory=dict)
     paperwork_done: bool = False
 
     # Recovery / retry
-    slot_retry_counts: dict = field(default_factory=dict)   # slot → count
+    slot_retry_counts: dict = field(default_factory=dict)   # slot -> count
     obscured_pickup_count: int = 0
     last_pending_slot: Optional[str] = None
 
@@ -64,6 +66,7 @@ class DialogueSession:
 
     # For mid-flow task-switch guard
     pending_cancel_confirm: bool = False
+    pending_next_intent: Optional[str] = None
 
     # Timestamp
     created_at: float = field(default_factory=time.time)
@@ -76,7 +79,20 @@ class DialogueSession:
         return sum(item["price"] * item.get("qty", 1) for item in self.cart)
 
     def cart_as_tuples(self) -> list[tuple[str, int]]:
-        return [(item["name"], item["price"]) for item in self.cart]
+        result = []
+        for item in self.cart:
+            qty = item.get("qty", 1)
+            label = f"{qty}x {item['name']}" if qty > 1 else item["name"]
+            result.append((label, item["price"] * qty))
+        return result
+
+    def is_task_finished(self) -> bool:
+        return (
+            self.state == DialogueState.COMPLETED
+            or self.booking_committed
+            or self.food_ordered
+            or self.paperwork_done
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -92,9 +108,12 @@ class DialogueSession:
             "ride_type": self.ride_type,
             "booking_committed": self.booking_committed,
             "restaurant": self.restaurant,
+            "restaurant_eta": self.restaurant_eta,
             "cart": self.cart,
             "delivery_address": self.delivery_address,
+            "food_ordered": self.food_ordered,
             "paper_field_index": self.paper_field_index,
+            "paperwork_done": self.paperwork_done,
             "silence_timeout_count": self.silence_timeout_count,
             "dropped_at": self.dropped_at,
             "created_at": self.created_at,

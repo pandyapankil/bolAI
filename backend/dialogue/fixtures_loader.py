@@ -6,7 +6,9 @@ no data is invented anywhere in the codebase.
 from __future__ import annotations
 import json
 import os
+import re
 from typing import Optional
+from . import nlu
 
 _FIXTURES_PATH = os.path.join(os.path.dirname(__file__), "../../fixtures.json")
 
@@ -17,6 +19,17 @@ def _load() -> dict:
 
 
 _DATA: dict = _load()
+
+
+def normalize_phone(phone: str) -> str:
+    cleaned = re.sub(r"[\s\-()]+", "", (phone or "").strip())
+    if re.fullmatch(r"\d{10}", cleaned):
+        return f"+91{cleaned}"
+    if re.fullmatch(r"0\d{10}", cleaned):
+        return f"+91{cleaned[1:]}"
+    if re.fullmatch(r"91\d{10}", cleaned):
+        return f"+{cleaned}"
+    return cleaned
 
 
 # ---------------------------------------------------------------------------
@@ -37,6 +50,8 @@ class Landmark:
     def match_score(self, text: str) -> float:
         """0..1 fuzzy score. 1 = exact alias, 0.5 = partial."""
         t = text.lower().strip()
+        if not t:
+            return 0.0
         if t == self.name.lower():
             return 1.0
         for a in self.aliases:
@@ -44,7 +59,6 @@ class Landmark:
                 return 1.0
             if a in t or t in a:
                 return 0.75
-        # partial word overlap
         name_words = set(self.name.lower().split())
         text_words = set(t.split())
         overlap = name_words & text_words
@@ -57,12 +71,23 @@ LANDMARKS: list[Landmark] = [Landmark(d) for d in _DATA["landmarks"]]
 
 
 def resolve_landmark(text: str) -> Optional[Landmark]:
-    """Return the best-match landmark or None if score < 0.5."""
+    """
+    Return the best-match landmark or None if score < 0.5.
+    If text is a correction ('Metro nahi, Railway Station'), resolve the replacement part first.
+    """
     if not text or not text.strip():
         return None
-    scored = [(lm, lm.match_score(text)) for lm in LANDMARKS]
+    _, replacement = nlu.extract_correction_parts(text)
+    target = replacement or text
+    scored = [(lm, lm.match_score(target)) for lm in LANDMARKS]
     best = max(scored, key=lambda x: x[1])
-    return best[0] if best[1] >= 0.5 else None
+    if best[1] >= 0.5:
+        return best[0]
+    if replacement:
+        scored_full = [(lm, lm.match_score(text)) for lm in LANDMARKS]
+        best_full = max(scored_full, key=lambda x: x[1])
+        return best_full[0] if best_full[1] >= 0.5 else None
+    return None
 
 
 def ambiguous_landmarks(text: str) -> list[Landmark]:
@@ -79,7 +104,9 @@ VAGUE_PICKUP_PHRASES = {
 
 def is_vague_pickup(text: str) -> bool:
     t = text.lower().strip()
-    return t in VAGUE_PICKUP_PHRASES or t.startswith("ghar")
+    if t in VAGUE_PICKUP_PHRASES or t.startswith("ghar"):
+        return True
+    return any(p in t for p in ("ghar se", "ghar pe", "ghar par", "yahin se", "yahan se"))
 
 
 # ---------------------------------------------------------------------------
@@ -99,9 +126,12 @@ class Restaurant:
         self.prep_minutes: int = d["prep_minutes"]
 
     def find_item(self, text: str) -> Optional[MenuItem]:
-        t = text.lower()
+        t = text.lower().strip()
         for mi in self.menu:
-            if mi.item.lower() in t or t in mi.item.lower():
+            if mi.item.lower() == t:
+                return mi
+        for mi in self.menu:
+            if mi.item.lower() in t or (len(t) >= 3 and t in mi.item.lower()):
                 return mi
         return None
 
@@ -112,11 +142,13 @@ _RESTAURANT_INDEX: dict[str, Restaurant] = {}
 for r in RESTAURANTS:
     _RESTAURANT_INDEX[r.name.lower()] = r
     for word in r.name.lower().split():
-        _RESTAURANT_INDEX[word] = r
+        if len(word) >= 3:
+            _RESTAURANT_INDEX[word] = r
 
 
 def resolve_restaurant(text: str) -> Optional[Restaurant]:
-    t = text.lower()
+    _, replacement = nlu.extract_correction_parts(text)
+    t = (replacement or text).lower()
     for r in RESTAURANTS:
         if r.name.lower() in t:
             return r
@@ -138,8 +170,11 @@ class RideOption:
 
     def matches(self, text: str) -> bool:
         t = text.lower()
-        return self.type in t or (self.type == "auto" and "auto" in t) or \
-               (self.type == "car" and ("car" in t or "cab" in t or "taxi" in t))
+        return (
+            self.type in t
+            or (self.type == "auto" and ("auto" in t or "rickshaw" in t))
+            or (self.type == "car" and ("car" in t or "cab" in t or "taxi" in t))
+        )
 
 
 RIDES: list[RideOption] = [RideOption(d) for d in _DATA["rides"]]
@@ -147,8 +182,10 @@ DRIVER: dict = _DATA["driver"]
 
 
 def resolve_ride(text: str) -> Optional[RideOption]:
+    _, replacement = nlu.extract_correction_parts(text)
+    target = replacement or text
     for r in RIDES:
-        if r.matches(text):
+        if r.matches(target):
             return r
     return None
 
@@ -158,7 +195,6 @@ def resolve_ride(text: str) -> Optional[RideOption]:
 # ---------------------------------------------------------------------------
 
 PAPERWORK: dict = _DATA["paperwork"]
-# fields_to_confirm: order matters
 PAPERWORK_FIELDS: list[str] = PAPERWORK["fields_to_confirm"]
 
 PAPERWORK_LABELS = {
@@ -200,12 +236,12 @@ class CallerProfile:
 
 
 CALLERS: list[CallerProfile] = [CallerProfile(d) for d in _DATA["callers"]]
-_CALLER_BY_PHONE: dict[str, CallerProfile] = {c.phone: c for c in CALLERS}
+_CALLER_BY_PHONE: dict[str, CallerProfile] = {normalize_phone(c.phone): c for c in CALLERS}
 _CALLER_BY_NAME: dict[str, CallerProfile] = {c.name.lower(): c for c in CALLERS}
 
 
 def find_caller_by_phone(phone: str) -> Optional[CallerProfile]:
-    return _CALLER_BY_PHONE.get(phone)
+    return _CALLER_BY_PHONE.get(normalize_phone(phone))
 
 
 def find_caller_by_name(name: str) -> Optional[CallerProfile]:

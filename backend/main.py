@@ -1,25 +1,24 @@
 """
-FastAPI application — HTTP JSON API + WebSocket text-sim + Twilio voice + static SPA mount.
+FastAPI application — HTTP JSON API + WebSocket text/voice sim + Twilio voice + static SPA mount.
 """
 from __future__ import annotations
 import os
-import uuid
 import json
 import time
-import asyncio
 from typing import Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from .config import GEMINI_CONFIGURED, TWILIO_CONFIGURED, MODE, BANNER_TEXT
 from . import db
 from . import session_manager as sm
 from .dialogue.fixtures_loader import all_callers
-from .voice.twilio_handler import router as twilio_router
+from .voice.twilio_handler import router as twilio_router, send_twilio_sms
+from .voice.gemini_live import transcribe_audio_detailed, synthesize_speech_with_gemini
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -34,7 +33,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Include Twilio voice router
 app.include_router(twilio_router)
 
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "../frontend/dist")
@@ -77,7 +75,10 @@ class StartCallRequest(BaseModel):
 
 @app.post("/api/sim/start")
 def api_sim_start(req: StartCallRequest):
-    session, reply, dropped = sm.get_or_start_session(req.phone)
+    session, reply, dropped = sm.get_or_start_session(
+        req.phone,
+        caller_name=req.caller_name,
+    )
     return {
         "session_id": session.session_id,
         "reply": reply,
@@ -96,12 +97,15 @@ class TurnRequest(BaseModel):
 @app.post("/api/sim/turn")
 def api_sim_turn(req: TurnRequest):
     result = sm.process_turn(
-        req.session_id, req.text,
+        req.session_id,
+        req.text,
         confidence=req.confidence,
         is_obscured=req.is_obscured,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="Session not found")
+    if result.sms and TWILIO_CONFIGURED:
+        send_twilio_sms(result.session.caller_phone, result.sms)
     return {
         "reply": result.reply,
         "session": result.session.to_dict(),
@@ -110,6 +114,50 @@ def api_sim_turn(req: TurnRequest):
         "ration_draft": result.ration_draft,
         "call_ended": result.call_ended,
     }
+
+
+@app.post("/api/voice/transcribe")
+async def api_voice_transcribe(
+    audio: UploadFile = File(...),
+    language: str = Form("hi"),
+):
+    """
+    Key-gated Gemini audio transcription fallback for browser MediaRecorder.
+    Browser Web Speech API handles zero-key voice directly on the client.
+    """
+    if not GEMINI_CONFIGURED:
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured — use browser speech recognition or set GEMINI_API_KEY",
+        )
+    audio_bytes = await audio.read()
+    res = await transcribe_audio_detailed(
+        audio_bytes,
+        mime_type=audio.content_type or "audio/webm",
+        language_hint=language,
+    )
+    if not res or not res.get("text"):
+        raise HTTPException(status_code=422, detail="Could not transcribe audio")
+    return res
+
+
+class SpeakRequest(BaseModel):
+    text: str
+    language: str = "hi"
+
+
+@app.post("/api/voice/speak")
+async def api_voice_speak(req: SpeakRequest):
+    """Key-gated Gemini native audio TTS endpoint returning WAV audio bytes."""
+    if not GEMINI_CONFIGURED:
+        raise HTTPException(
+            status_code=503,
+            detail="GEMINI_API_KEY not configured — use browser speech synthesis or set GEMINI_API_KEY",
+        )
+    wav_bytes = await synthesize_speech_with_gemini(req.text, language_hint=req.language)
+    if not wav_bytes:
+        raise HTTPException(status_code=502, detail="Gemini TTS failed")
+    return Response(content=wav_bytes, media_type="audio/wav")
 
 
 class SessionRequest(BaseModel):
@@ -152,18 +200,31 @@ def api_sim_interrupt(req: SessionRequest):
 @app.post("/api/reset")
 def api_reset():
     db.reset_demo_data()
-    # Also clear in-memory sessions
-    sm._active_sessions.clear()
+    for sid in list(sm._active_sessions.keys()):
+        sm._end_session(sid)
     return {"status": "reset"}
 
 
 # ---------------------------------------------------------------------------
-# WebSocket text sim
+# WebSocket text/voice sim (with server-side 5s silence timer)
 # ---------------------------------------------------------------------------
 
 @app.websocket("/ws/sim/{session_id}")
 async def ws_sim(websocket: WebSocket, session_id: str):
     await websocket.accept()
+
+    async def on_ws_silence(result):
+        try:
+            await websocket.send_json({
+                "event": "silence_result",
+                "reply": result.reply,
+                "session": result.session.to_dict(),
+                "call_ended": result.call_ended,
+                "callback_record": result.callback_record,
+            })
+        except Exception:
+            pass
+
     try:
         while True:
             data = await websocket.receive_text()
@@ -185,6 +246,18 @@ async def ws_sim(websocket: WebSocket, session_id: str):
                         "receipt": result.receipt,
                         "call_ended": result.call_ended,
                     })
+                    if not result.call_ended:
+                        sm.start_silence_timer(session_id, on_ws_silence, timeout_seconds=5.0)
+
+            elif event == "interrupt":
+                sm.cancel_silence_timer(session_id)
+                result = sm.process_interrupt(session_id)
+                if result:
+                    await websocket.send_json({
+                        "event": "interrupted",
+                        "reply": result.reply,
+                        "session": result.session.to_dict(),
+                    })
 
             elif event == "silence":
                 result = sm.process_silence(session_id)
@@ -192,6 +265,7 @@ async def ws_sim(websocket: WebSocket, session_id: str):
                     await websocket.send_json({
                         "event": "silence_result",
                         "reply": result.reply,
+                        "session": result.session.to_dict(),
                         "call_ended": result.call_ended,
                         "callback_record": result.callback_record,
                     })
@@ -203,7 +277,9 @@ async def ws_sim(websocket: WebSocket, session_id: str):
                 break
 
     except WebSocketDisconnect:
-        pass
+        sm.cancel_silence_timer(session_id)
+    finally:
+        sm.cancel_silence_timer(session_id)
 
 
 # ---------------------------------------------------------------------------
@@ -215,7 +291,6 @@ def health():
     return {"status": "ok", "timestamp": time.time()}
 
 
-# Mount built frontend if it exists
 if os.path.isdir(FRONTEND_DIR):
     app.mount("/assets", StaticFiles(directory=os.path.join(FRONTEND_DIR, "assets")), name="assets")
 

@@ -23,7 +23,9 @@ export interface SessionState {
   restaurant: string | null
   cart: any[]
   delivery_address: string | null
+  food_ordered?: boolean
   paper_field_index: number
+  paperwork_done?: boolean
   silence_timeout_count: number
 }
 
@@ -43,11 +45,11 @@ export const api = {
   getDashboard: (): Promise<any> =>
     fetch(`${BASE}/api/dashboard`).then(r => r.json()),
 
-  startCall: (phone: string): Promise<{ session_id: string; reply: string; session: SessionState; is_redial: boolean }> =>
+  startCall: (phone: string, caller_name?: string): Promise<{ session_id: string; reply: string; session: SessionState; is_redial: boolean }> =>
     fetch(`${BASE}/api/sim/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone }),
+      body: JSON.stringify({ phone, caller_name }),
     }).then(r => r.json()),
 
   sendTurn: (session_id: string, text: string, confidence?: number, is_obscured?: boolean): Promise<TurnResponse> =>
@@ -77,6 +79,25 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id }),
     }).then(r => r.json()),
+
+  transcribeAudio: async (blob: Blob, language: string): Promise<{ text: string; confidence?: number; is_obscured?: boolean }> => {
+    const fd = new FormData()
+    fd.append('audio', blob, 'utterance.webm')
+    fd.append('language', language)
+    const res = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: fd })
+    if (!res.ok) throw new Error('Transcription failed')
+    return res.json()
+  },
+
+  speakText: async (text: string, language: string): Promise<Blob> => {
+    const res = await fetch(`${BASE}/api/voice/speak`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, language }),
+    })
+    if (!res.ok) throw new Error('Speech synthesis failed')
+    return res.blob()
+  },
 
   reset: (): Promise<any> =>
     fetch(`${BASE}/api/reset`, { method: 'POST' }).then(r => r.json()),

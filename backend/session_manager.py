@@ -4,29 +4,62 @@ and manages the 5-second silence timer.
 """
 from __future__ import annotations
 import asyncio
-import time
-from typing import Optional
+from typing import Optional, Callable, Awaitable
 from .dialogue.engine import DialogueEngine, TurnResult
 from .dialogue.models import DialogueSession
+from .runtime.audio_hygiene import SilenceTimer
 from . import db
 
 _engine = DialogueEngine()
-_active_sessions: dict[str, DialogueSession] = {}  # session_id → session
-_silence_tasks: dict[str, asyncio.Task] = {}       # session_id → timer task
+_active_sessions: dict[str, DialogueSession] = {}     # session_id -> session
+_silence_timers: dict[str, SilenceTimer] = {}        # session_id -> SilenceTimer
 
 
-def get_or_start_session(caller_phone: str) -> tuple[DialogueSession, str, Optional[dict]]:
+def get_or_start_session(
+    caller_phone: str,
+    caller_name: Optional[str] = None,
+) -> tuple[DialogueSession, str, Optional[dict]]:
     """
     Start a new call. Returns (session, opening_reply, dropped_record_or_none).
     Checks for a live dropped session first.
     """
     dropped = db.get_dropped_session(caller_phone)
-    result = _engine.start_call(caller_phone, dropped_session=dropped)
+    result = _engine.start_call(
+        caller_phone,
+        dropped_session=dropped,
+        caller_name=caller_name,
+    )
     session = result.session
     _active_sessions[session.session_id] = session
     if dropped:
         db.clear_dropped_session(caller_phone)
     return session, result.reply, dropped
+
+
+def start_silence_timer(
+    session_id: str,
+    on_timeout: Callable[[TurnResult], Awaitable[None]],
+    timeout_seconds: float = 5.0,
+) -> None:
+    """Start or reset the 5-second server-side silence timer for an active call."""
+    cancel_silence_timer(session_id)
+    if session_id not in _active_sessions:
+        return
+
+    async def _handle():
+        res = process_silence(session_id)
+        if res is not None:
+            await on_timeout(res)
+
+    timer = SilenceTimer(timeout_seconds=timeout_seconds, on_timeout=_handle)
+    _silence_timers[session_id] = timer
+    timer.start()
+
+
+def cancel_silence_timer(session_id: str) -> None:
+    timer = _silence_timers.pop(session_id, None)
+    if timer:
+        timer.cancel()
 
 
 def process_turn(session_id: str, text: str,
@@ -35,6 +68,7 @@ def process_turn(session_id: str, text: str,
     session = _active_sessions.get(session_id)
     if not session:
         return None
+    cancel_silence_timer(session_id)
     result = _engine.process_turn(session, text, confidence=confidence, is_obscured=is_obscured)
     _persist_result(result)
     if result.call_ended:
@@ -50,7 +84,8 @@ def process_silence(session_id: str) -> Optional[TurnResult]:
     if result.callback_record:
         db.save_callback_record(result.callback_record)
     if result.call_ended:
-        db.save_dropped_session(session)
+        if not session.is_task_finished():
+            db.save_dropped_session(session)
         _end_session(session_id)
     return result
 
@@ -60,7 +95,8 @@ def process_drop(session_id: str) -> Optional[TurnResult]:
     if not session:
         return None
     result = _engine.process_drop(session)
-    db.save_dropped_session(session)
+    if not session.is_task_finished():
+        db.save_dropped_session(session)
     _end_session(session_id)
     return result
 
@@ -99,6 +135,4 @@ def _persist_result(result: TurnResult):
 
 def _end_session(session_id: str):
     _active_sessions.pop(session_id, None)
-    task = _silence_tasks.pop(session_id, None)
-    if task and not task.done():
-        task.cancel()
+    cancel_silence_timer(session_id)

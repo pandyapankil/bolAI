@@ -7,6 +7,7 @@ from __future__ import annotations
 import sqlite3
 import json
 import os
+import re
 import time
 from typing import Optional
 from contextlib import contextmanager
@@ -14,6 +15,17 @@ from contextlib import contextmanager
 DB_PATH = os.environ.get("BOLAI_DB_PATH", os.path.join(
     os.path.dirname(__file__), "../../data/bolai.db"
 ))
+
+
+def _norm_phone(phone: str) -> str:
+    cleaned = re.sub(r"[\s\-()]+", "", (phone or "").strip())
+    if re.fullmatch(r"\d{10}", cleaned):
+        return f"+91{cleaned}"
+    if re.fullmatch(r"0\d{10}", cleaned):
+        return f"+91{cleaned[1:]}"
+    if re.fullmatch(r"91\d{10}", cleaned):
+        return f"+{cleaned}"
+    return cleaned
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS receipts (
@@ -114,7 +126,7 @@ def save_receipt(receipt: dict) -> int:
                 spoken_text, payload_json, receipt_text, created_at)
                VALUES (?,?,?,?,?,?,?,?,?)""",
             (
-                receipt.get("caller_phone"),
+                _norm_phone(receipt.get("caller_phone", "")),
                 receipt.get("caller_name"),
                 receipt.get("type"),
                 receipt.get("language"),
@@ -147,7 +159,7 @@ def save_sms(caller_phone: str, caller_name: Optional[str], language: str,
             """INSERT INTO sms_messages
                (caller_phone, caller_name, language, body, receipt_id, created_at)
                VALUES (?,?,?,?,?,?)""",
-            (caller_phone, caller_name, language, body, receipt_id, time.time())
+            (_norm_phone(caller_phone), caller_name, language, body, receipt_id, time.time())
         )
 
 
@@ -156,7 +168,7 @@ def get_sms(caller_phone: Optional[str] = None, limit: int = 100) -> list[dict]:
         if caller_phone:
             rows = conn.execute(
                 "SELECT * FROM sms_messages WHERE caller_phone=? ORDER BY created_at DESC LIMIT ?",
-                (caller_phone, limit)
+                (_norm_phone(caller_phone), limit)
             ).fetchall()
         else:
             rows = conn.execute(
@@ -177,7 +189,7 @@ def save_ration_draft(draft: dict) -> int:
                 address_landmark, mobile, mock_id, reference, helpline, status, created_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                draft.get("caller_phone"),
+                _norm_phone(draft.get("caller_phone", "")),
                 draft.get("caller_name"),
                 draft.get("full_name"),
                 draft.get("ration_card_number"),
@@ -213,13 +225,13 @@ def save_callback_record(record: dict) -> int:
                (caller_phone, caller_name, language, pending_step, reason, created_at, expires_at)
                VALUES (?,?,?,?,?,?,?)""",
             (
-                record.get("caller_phone"),
+                _norm_phone(record.get("caller_phone", "")),
                 record.get("caller_name"),
                 record.get("language"),
                 record.get("pending_step"),
                 record.get("reason"),
                 now,
-                now + 1800,  # 30 minutes
+                now + 1800,
             )
         )
         return cur.lastrowid
@@ -237,7 +249,7 @@ def get_callback_records(limit: int = 50) -> list[dict]:
 # Dropped call sessions
 # ---------------------------------------------------------------------------
 
-def save_dropped_session(session) -> None:
+def save_dropped_session(session, ttl_seconds: float = 1800.0) -> None:
     """session is a DialogueSession object."""
     now = time.time()
     slots = json.dumps({
@@ -245,9 +257,12 @@ def save_dropped_session(session) -> None:
         "destination": session.destination,
         "ride_type": session.ride_type,
         "restaurant": session.restaurant,
+        "restaurant_eta": session.restaurant_eta,
         "cart": session.cart,
         "delivery_address": session.delivery_address,
+        "food_ordered": session.food_ordered,
         "paper_field_index": session.paper_field_index,
+        "paperwork_done": session.paperwork_done,
     })
     with get_conn() as conn:
         conn.execute(
@@ -256,7 +271,7 @@ def save_dropped_session(session) -> None:
                 slots_json, booking_committed, dropped_at, expires_at)
                VALUES (?,?,?,?,?,?,?,?,?)""",
             (
-                session.caller_phone,
+                _norm_phone(session.caller_phone),
                 session.caller_name,
                 session.language,
                 session.active_flow,
@@ -264,7 +279,7 @@ def save_dropped_session(session) -> None:
                 slots,
                 1 if session.booking_committed else 0,
                 now,
-                now + 1800,
+                now + ttl_seconds,
             )
         )
 
@@ -274,7 +289,7 @@ def get_dropped_session(caller_phone: str) -> Optional[dict]:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM dropped_call_sessions WHERE caller_phone=? AND expires_at > ?",
-            (caller_phone, now)
+            (_norm_phone(caller_phone), now)
         ).fetchone()
         if row is None:
             return None
@@ -287,7 +302,7 @@ def get_dropped_session(caller_phone: str) -> Optional[dict]:
 
 def clear_dropped_session(caller_phone: str):
     with get_conn() as conn:
-        conn.execute("DELETE FROM dropped_call_sessions WHERE caller_phone=?", (caller_phone,))
+        conn.execute("DELETE FROM dropped_call_sessions WHERE caller_phone=?", (_norm_phone(caller_phone),))
 
 
 # ---------------------------------------------------------------------------

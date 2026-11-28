@@ -14,10 +14,9 @@ from .fixtures_loader import (
     PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL,
     resolve_landmark, ambiguous_landmarks, is_vague_pickup,
     resolve_restaurant, resolve_ride,
-    find_caller_by_phone, find_caller_by_name,
-    CallerProfile,
+    find_caller_by_phone, find_caller_by_name, normalize_phone,
 )
-from .language import update_session_language, is_explicit_tamil_switch
+from .language import update_session_language, is_language_switch_only
 from .formatter import digits_spaced, chars_spaced
 from . import nlu
 from . import templates as T
@@ -60,12 +59,17 @@ class DialogueEngine:
     # Public API
     # -----------------------------------------------------------------------
 
-    def start_call(self, caller_phone: str, dropped_session: Optional[dict] = None) -> TurnResult:
+    def start_call(
+        self,
+        caller_phone: str,
+        dropped_session: Optional[dict] = None,
+        caller_name: Optional[str] = None,
+    ) -> TurnResult:
         """
         Called when a new call begins (or a redial arrives).
         Returns opening greeting and either routes to resume_after_drop or greeting state.
         """
-        session = self._make_session(caller_phone, dropped_session)
+        session = self._make_session(caller_phone, dropped_session, caller_name=caller_name)
         reply = self._opening_greeting(session, is_redial=(dropped_session is not None))
         return TurnResult(reply=reply, session=session)
 
@@ -75,7 +79,6 @@ class DialogueEngine:
         """Main dispatcher for every caller utterance."""
         session.touch()
 
-        # Compute confidence if not provided
         if confidence is None:
             confidence = nlu.compute_confidence(text, is_obscured=is_obscured)
 
@@ -85,6 +88,47 @@ class DialogueEngine:
             session.language = new_lang
 
         lang = session.language
+
+        # Pure language-switch requests switch language and re-prompt active step
+        if is_language_switch_only(text) and session.state != DialogueState.COMPLETED:
+            return TurnResult(reply=self._reprompt_current_step(session), session=session)
+
+        # Pending mid-flow task-switch cancellation confirmation
+        if session.pending_cancel_confirm and session.active_flow:
+            session.pending_cancel_confirm = False
+            next_intent = session.pending_next_intent
+            session.pending_next_intent = None
+            if nlu.is_affirmative(text):
+                self._reset_active_flow(session)
+                if next_intent:
+                    return self._start_intent(session, next_intent, "")
+                return TurnResult(reply=T.ask_service(lang), session=session)
+            return TurnResult(reply=self._reprompt_current_step(session), session=session)
+
+        # Mid-flow task-switch guard (SPEC §2: "Finish one task before starting another")
+        if session.active_flow and session.state in (
+            DialogueState.RIDE_FLOW,
+            DialogueState.FOOD_FLOW,
+            DialogueState.PAPERWORK_FLOW,
+        ):
+            detected_intent = nlu.detect_intent(text)
+            flow_intent_map = {
+                "ride_flow": "ride",
+                "food_flow": "food",
+                "paperwork_flow": "paperwork",
+            }
+            current_intent = flow_intent_map.get(session.active_flow)
+            if (
+                detected_intent in ("ride", "food", "paperwork")
+                and detected_intent != current_intent
+                and not self._utterance_fits_current_step(session, text)
+            ):
+                session.pending_cancel_confirm = True
+                session.pending_next_intent = detected_intent
+                return TurnResult(
+                    reply=T.finish_current_first(session.active_flow, lang),
+                    session=session,
+                )
 
         # Route to current state handler
         state = session.state
@@ -100,8 +144,16 @@ class DialogueEngine:
             return self._handle_paperwork(session, text, confidence)
         if state == DialogueState.RECOVERY:
             return self._handle_recovery(session, text, confidence)
+        if state == DialogueState.COMPLETED:
+            if session.active_flow == "ride_flow" and session.booking_committed and nlu.is_affirmative(text):
+                return TurnResult(reply=T.already_booked(lang), session=session)
+            if session.active_flow == "food_flow" and session.food_ordered and nlu.is_affirmative(text):
+                return TurnResult(reply=T.already_booked(lang), session=session)
+            new_intent = nlu.detect_intent(text)
+            if new_intent in ("ride", "food", "paperwork"):
+                self._reset_active_flow(session)
+                return self._start_intent(session, new_intent, text)
 
-        # Fallback: ask what they need
         return TurnResult(reply=T.ask_service(lang), session=session)
 
     def process_silence_timeout(self, session: DialogueSession) -> TurnResult:
@@ -111,49 +163,141 @@ class DialogueEngine:
         if session.silence_timeout_count == 1:
             reply = T.silence_reprompt(lang)
             return TurnResult(reply=reply, session=session)
-        else:
-            # 2nd timeout: goodbye, save callback, end call
-            reply = T.silence_goodbye(lang)
-            callback = {
-                "caller_phone": session.caller_phone,
-                "caller_name": session.caller_name,
-                "language": lang,
-                "pending_step": f"{session.active_flow or 'greeting'}:{session.sub_step}",
-                "reason": "double_silence_timeout",
-            }
-            session.dropped_at = time.time()
-            return TurnResult(reply=reply, session=session,
-                              callback_record=callback, call_ended=True)
+        reply = T.silence_goodbye(lang)
+        callback = {
+            "caller_phone": session.caller_phone,
+            "caller_name": session.caller_name,
+            "language": lang,
+            "pending_step": f"{session.active_flow or 'greeting'}:{session.sub_step}",
+            "reason": "double_silence_timeout",
+        }
+        session.dropped_at = time.time()
+        return TurnResult(
+            reply=reply,
+            session=session,
+            callback_record=callback,
+            call_ended=True,
+        )
 
     def process_interrupt(self, session: DialogueSession) -> TurnResult:
         """Called when caller interrupts playback."""
-        # In text mode this is a no-op — the engine just returns current prompt
-        lang = session.language
         return TurnResult(reply="[Playback stopped]", session=session)
 
     def process_drop(self, session: DialogueSession) -> TurnResult:
         """Save dropped-call state (called by session_manager on call drop)."""
         session.dropped_at = time.time()
-        return TurnResult(reply="[Call dropped — state saved 30 minutes]",
-                          session=session, call_ended=True)
+        return TurnResult(
+            reply="[Call dropped — state saved 30 minutes]",
+            session=session,
+            call_ended=True,
+        )
+
+    # -----------------------------------------------------------------------
+    # Helpers
+    # -----------------------------------------------------------------------
+
+    def _utterance_fits_current_step(self, session: DialogueSession, text: str) -> bool:
+        if session.state == DialogueState.RIDE_FLOW:
+            if session.sub_step in ("ask_pickup", "ask_destination") and (
+                resolve_landmark(text) is not None or is_vague_pickup(text)
+            ):
+                return True
+            if session.sub_step == "select_vehicle" and resolve_ride(text) is not None:
+                return True
+        if session.state == DialogueState.FOOD_FLOW:
+            if session.sub_step in ("ask_area", "confirm_address") and resolve_landmark(text) is not None:
+                return True
+            if session.sub_step == "list_restaurants" and resolve_restaurant(text) is not None:
+                return True
+            if session.sub_step == "add_items" and bool(nlu.parse_food_items(text)):
+                return True
+        return False
+
+    def _reset_active_flow(self, session: DialogueSession):
+        session.state = DialogueState.GREETING
+        session.active_flow = None
+        session.sub_step = "ask_service"
+        session.pickup = None
+        session.destination = None
+        session.ride_type = None
+        session.booking_committed = False
+        session.restaurant = None
+        session.restaurant_eta = 0
+        session.cart = []
+        session.delivery_address = None
+        session.food_ordered = False
+        session.paper_field_index = 0
+        session.paper_editing_field = False
+        session.paperwork_overrides = {}
+        session.paperwork_done = False
+        session.pending_choices = []
+        session.pending_slot = None
+        session.slot_retry_counts = {}
+        session.obscured_pickup_count = 0
+
+    def _reprompt_current_step(self, session: DialogueSession) -> str:
+        lang = session.language
+        if session.state == DialogueState.RESUME_AFTER_DROP:
+            return T.resume_summary(session.active_flow or "", session.sub_step, self._session_slots(session), lang)
+        if session.state == DialogueState.RIDE_FLOW:
+            if session.sub_step == "ask_pickup":
+                return T.ride_ask_pickup(lang)
+            if session.sub_step == "ask_destination":
+                return T.ride_ask_destination(lang)
+            if session.sub_step == "select_vehicle":
+                return T.ride_quote_options(RIDES, lang)
+            if session.sub_step == "confirm_booking":
+                ride = next((r for r in RIDES if r.type == session.ride_type), RIDES[0])
+                return T.ride_confirm_read_back(
+                    session.pickup or "?", session.destination or "?",
+                    ride.type, ride.fare, lang
+                )
+        if session.state == DialogueState.FOOD_FLOW:
+            if session.sub_step == "ask_area":
+                return T.food_ask_area(lang)
+            if session.sub_step == "list_restaurants":
+                return T.food_list_restaurants(RESTAURANTS, lang)
+            if session.sub_step == "add_items":
+                rest = next((r for r in RESTAURANTS if r.name == session.restaurant), None)
+                msg = T.food_ask_items(session.restaurant or "", lang)
+                if rest:
+                    msg += "\n" + T.food_menu_list(rest.menu, lang)
+                return msg
+            if session.sub_step == "confirm_address":
+                return T.food_ask_address(lang)
+            if session.sub_step == "confirm_order":
+                rest = next((r for r in RESTAURANTS if r.name == session.restaurant), None)
+                eta = rest.prep_minutes if rest else 30
+                return T.food_confirm_read_back(
+                    session.restaurant or "", session.cart_as_tuples(),
+                    session.delivery_address or "", session.cart_total(), eta, lang
+                )
+        if session.state == DialogueState.PAPERWORK_FLOW:
+            if session.sub_step == "confirm_intent":
+                return T.paperwork_confirm_intent(lang)
+            if session.sub_step.startswith("confirm_field_"):
+                return self._paperwork_field_question(session)
+        return T.ask_service(lang)
 
     # -----------------------------------------------------------------------
     # Session factory
     # -----------------------------------------------------------------------
 
-    def _make_session(self, caller_phone: str,
-                      dropped_session: Optional[dict]) -> DialogueSession:
-        caller = find_caller_by_phone(caller_phone)
-        lang = "hi"
-        if caller:
-            lang = caller.lang_code
+    def _make_session(
+        self,
+        caller_phone: str,
+        dropped_session: Optional[dict],
+        caller_name: Optional[str] = None,
+    ) -> DialogueSession:
+        norm_phone = normalize_phone(caller_phone)
+        caller = find_caller_by_phone(norm_phone)
+        lang = caller.lang_code if caller else "hi"
 
         if dropped_session:
-            # Restore session from drop record
-            s = DialogueSession(
+            return DialogueSession(
                 session_id=str(uuid.uuid4()),
-                caller_phone=caller_phone,
-                caller_name=dropped_session.get("caller_name") or (caller.name if caller else None),
+                caller_phone=caller.phone if caller else norm_phone,
+                caller_name=dropped_session.get("caller_name") or caller_name or (caller.name if caller else None),
                 language=dropped_session.get("language", lang),
                 state=DialogueState.RESUME_AFTER_DROP,
                 active_flow=dropped_session.get("active_flow"),
@@ -163,22 +307,26 @@ class DialogueEngine:
                 ride_type=dropped_session.get("ride_type"),
                 booking_committed=dropped_session.get("booking_committed", False),
                 restaurant=dropped_session.get("restaurant"),
+                restaurant_eta=dropped_session.get("restaurant_eta", 0),
                 cart=dropped_session.get("cart", []),
                 delivery_address=dropped_session.get("delivery_address"),
+                food_ordered=dropped_session.get("food_ordered", False),
                 paper_field_index=dropped_session.get("paper_field_index", 0),
+                paperwork_done=dropped_session.get("paperwork_done", False),
                 resumed=False,
             )
-            return s
 
-        s = DialogueSession(
+        resolved_name = (caller_name.strip() if caller_name and caller_name.strip() else None) or (
+            caller.name if caller else None
+        )
+        return DialogueSession(
             session_id=str(uuid.uuid4()),
-            caller_phone=caller_phone,
-            caller_name=caller.name if caller else None,
+            caller_phone=caller.phone if caller else norm_phone,
+            caller_name=resolved_name,
             language=lang,
             state=DialogueState.GREETING,
             sub_step="start",
         )
-        return s
 
     # -----------------------------------------------------------------------
     # Opening greeting
@@ -186,21 +334,16 @@ class DialogueEngine:
 
     def _opening_greeting(self, session: DialogueSession, is_redial: bool = False) -> str:
         lang = session.language
-        opening = T.OPENING + " "
-
         if is_redial:
-            # Will be followed by resume summary in RESUME_AFTER_DROP handler
-            if session.caller_name:
-                return opening + T.resume_summary(
-                    session.active_flow or "",
-                    session.sub_step,
-                    self._session_slots(session),
-                    lang
-                )
-            return opening + T.resume_summary(
-                session.active_flow or "", session.sub_step,
-                self._session_slots(session), lang
+            summary = T.resume_summary(
+                session.active_flow or "",
+                session.sub_step,
+                self._session_slots(session),
+                lang,
             )
+            if T.OPENING not in summary:
+                return f"{T.OPENING} {summary}"
+            return summary
 
         if session.caller_name:
             return T.greeting_known(session.caller_name, lang)
@@ -212,25 +355,26 @@ class DialogueEngine:
 
     def _handle_greeting(self, session: DialogueSession, text: str, confidence: float) -> TurnResult:
         lang = session.language
-        t = text.strip().lower()
 
-        # If we don't know the name yet, treat this as name response
         if not session.caller_name:
-            # Try to match against known callers
+            if nlu.detect_intent(text) != "unknown":
+                session.caller_name = "Caller"
+                return self._route_intent(session, text, confidence)
+
             caller = find_caller_by_name(text.strip())
             if caller:
                 session.caller_name = caller.name
                 session.language = caller.lang_code
                 lang = session.language
             else:
-                # Accept whatever name they gave
-                session.caller_name = text.strip().title() or "Caller"
-            # Now ask what they need
-            reply = T.ask_service(lang)
+                cleaned = text.strip()
+                for prefix in ("mera naam", "my name is", "i am", "main", "naam"):
+                    if cleaned.lower().startswith(prefix):
+                        cleaned = cleaned[len(prefix):].strip(" :,-")
+                session.caller_name = cleaned.title() or "Caller"
             session.sub_step = "ask_service"
-            return TurnResult(reply=reply, session=session)
+            return TurnResult(reply=T.ask_service(lang), session=session)
 
-        # They already have a name — detect intent
         return self._route_intent(session, text, confidence)
 
     # -----------------------------------------------------------------------
@@ -242,93 +386,86 @@ class DialogueEngine:
 
         if nlu.is_affirmative(text):
             if not session.resumed:
-                # First yes: consent to resume — restore to pending step
                 session.resumed = True
                 return self._resume_to_pending_step(session)
-            else:
-                # Second yes: booking approval — handled by the sub-flow
-                session.state = DialogueState(session.active_flow or "ride_flow")
-                return self.process_turn(session, text)
+            session.state = DialogueState(session.active_flow or "ride_flow")
+            return self.process_turn(session, text)
 
         if nlu.is_negative(text):
-            # Decline — start fresh
-            session.active_flow = None
-            session.state = DialogueState.GREETING
-            session.sub_step = "ask_service"
+            self._reset_active_flow(session)
             return TurnResult(reply=T.resume_declined(lang), session=session)
 
-        # Unclear — re-ask
         slots = self._session_slots(session)
         reply = T.resume_summary(session.active_flow or "", session.sub_step, slots, lang)
         return TurnResult(reply=reply, session=session)
 
     def _resume_to_pending_step(self, session: DialogueSession) -> TurnResult:
-        """
-        After first resume consent, return to whatever step was pending.
-        For ride: re-enter ride_flow at confirm_booking (read back + "Book karun?")
-        For food: re-enter food_flow at confirm_order
-        For paperwork: re-enter paperwork_flow at current field
-        """
         lang = session.language
         flow = session.active_flow or "ride_flow"
         session.state = DialogueState(flow)
 
         if flow == "ride_flow":
-            session.sub_step = "confirm_booking"
-            ride = resolve_ride(session.ride_type or "auto")
-            if ride and session.pickup and session.destination:
-                reply = T.ride_confirm_read_back(
-                    session.pickup, session.destination,
-                    ride.type, ride.fare, lang
-                )
-            else:
-                reply = T.ride_ask_pickup(lang)
-                session.sub_step = "ask_pickup"
-            return TurnResult(reply=reply, session=session)
+            if session.pickup and session.destination and session.ride_type:
+                session.sub_step = "confirm_booking"
+                ride = resolve_ride(session.ride_type)
+                if ride:
+                    reply = T.ride_confirm_read_back(
+                        session.pickup, session.destination,
+                        ride.type, ride.fare, lang
+                    )
+                    return TurnResult(reply=reply, session=session)
+            if session.pickup and session.destination:
+                return self._ride_offer_vehicles(session)
+            if session.pickup:
+                session.sub_step = "ask_destination"
+                return TurnResult(reply=T.ride_ask_destination(lang), session=session)
+            session.sub_step = "ask_pickup"
+            return TurnResult(reply=T.ride_ask_pickup(lang), session=session)
 
         if flow == "food_flow":
-            session.sub_step = "confirm_order"
             if session.restaurant and session.cart and session.delivery_address:
+                session.sub_step = "confirm_order"
                 rest = next((r for r in RESTAURANTS if r.name == session.restaurant), None)
                 eta = rest.prep_minutes if rest else 30
                 reply = T.food_confirm_read_back(
                     session.restaurant, session.cart_as_tuples(),
                     session.delivery_address, session.cart_total(), eta, lang
                 )
-            else:
-                reply = T.food_ask_area(lang)
-                session.sub_step = "ask_area"
-            return TurnResult(reply=reply, session=session)
+                return TurnResult(reply=reply, session=session)
+            session.sub_step = "ask_area"
+            return TurnResult(reply=T.food_ask_area(lang), session=session)
 
         if flow == "paperwork_flow":
             session.sub_step = f"confirm_field_{session.paper_field_index}"
             reply = self._paperwork_field_question(session)
             return TurnResult(reply=reply, session=session)
 
-        # Fallback
         session.sub_step = "ask_service"
         return TurnResult(reply=T.ask_service(lang), session=session)
 
     # -----------------------------------------------------------------------
-    # Intent router (from greeting or unknown state)
+    # Intent router
     # -----------------------------------------------------------------------
 
     def _route_intent(self, session: DialogueSession, text: str, confidence: float) -> TurnResult:
-        lang = session.language
         intent = nlu.detect_intent(text)
+        return self._start_intent(session, intent, text)
 
-        # Task-switch guard
-        if session.active_flow and intent in ("ride", "food", "paperwork"):
-            flow_intent_map = {"ride_flow": "ride", "food_flow": "food", "paperwork_flow": "paperwork"}
-            if flow_intent_map.get(session.active_flow) != intent:
-                reply = T.finish_current_first(session.active_flow, lang)
-                session.pending_cancel_confirm = True
-                return TurnResult(reply=reply, session=session)
+    def _start_intent(self, session: DialogueSession, intent: str, text: str) -> TurnResult:
+        lang = session.language
 
         if intent == "ride":
             session.state = DialogueState.RIDE_FLOW
             session.active_flow = "ride_flow"
             session.sub_step = "ask_pickup"
+            if text and is_vague_pickup(text):
+                session.slot_retry_counts["pickup"] = 1
+                return TurnResult(reply=T.ride_ask_pickup_landmark(lang), session=session)
+            lm = resolve_landmark(text) if text else None
+            if lm and not any(w in text.lower() for w in ("jaana", "jana", "to ")):
+                session.pickup = lm.name
+                session.sub_step = "ask_destination"
+                return TurnResult(reply=T.ride_ask_destination(lang), session=session)
             return TurnResult(reply=T.ride_ask_pickup(lang), session=session)
 
         if intent == "food":
@@ -343,7 +480,6 @@ class DialogueEngine:
             session.sub_step = "confirm_intent"
             return TurnResult(reply=T.paperwork_confirm_intent(lang), session=session)
 
-        # Unknown
         helpline = PAPERWORK["helpline"]
         return TurnResult(reply=T.unknown_task_helpline(helpline, lang), session=session)
 
@@ -356,23 +492,15 @@ class DialogueEngine:
         lang = session.language
         step = session.sub_step
 
-        # --- ask_pickup ---
         if step == "ask_pickup":
             return self._ride_handle_pickup(session, text, confidence, is_obscured)
-
-        # --- ask_destination ---
         if step == "ask_destination":
-            return self._ride_handle_destination(session, text, confidence)
-
-        # --- select_vehicle ---
+            return self._ride_handle_destination(session, text, confidence, is_obscured)
         if step == "select_vehicle":
             return self._ride_handle_vehicle_select(session, text, confidence)
-
-        # --- confirm_booking ---
         if step == "confirm_booking":
             return self._ride_handle_confirm(session, text, confidence)
 
-        # Fallback: re-ask pickup
         session.sub_step = "ask_pickup"
         return TurnResult(reply=T.ride_ask_pickup(lang), session=session)
 
@@ -380,26 +508,34 @@ class DialogueEngine:
                             confidence: float, is_obscured: bool) -> TurnResult:
         lang = session.language
 
-        # Low confidence ladder
+        if session.pending_slot == "pickup_choice" and not is_obscured:
+            choices = session.pending_choices or LANDMARKS[:2]
+            numbered_idx = nlu.parse_numbered_choice(text, choices)
+            if numbered_idx is not None:
+                lm = choices[numbered_idx]
+                session.pickup = lm.name
+                session.pending_slot = None
+                session.pending_choices = []
+                session.obscured_pickup_count = 0
+                session.slot_retry_counts["pickup"] = 0
+                session.sub_step = "ask_destination"
+                return TurnResult(reply=T.ride_ask_destination(lang), session=session)
+
         if confidence < 0.7 or is_obscured:
             session.obscured_pickup_count += 1
             session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
-            count = session.obscured_pickup_count
-
-            if count == 1:
+            if session.obscured_pickup_count == 1:
                 reply = T.ride_obscured_retry(lang)
             else:
-                # 2nd+ obscured: offer two landmarks
                 landmark_names = [lm.name for lm in LANDMARKS[:2]]
                 reply = T.ride_offer_landmarks(landmark_names, lang)
                 session.pending_choices = LANDMARKS[:2]
                 session.pending_slot = "pickup_choice"
             return TurnResult(reply=reply, session=session)
 
-        # Vague pickup
         if is_vague_pickup(text):
             session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
-            if session.slot_retry_counts.get("pickup", 0) >= 2:
+            if session.slot_retry_counts["pickup"] >= 2:
                 landmark_names = [lm.name for lm in LANDMARKS[:2]]
                 reply = T.ride_offer_landmarks(landmark_names, lang)
                 session.pending_choices = LANDMARKS[:2]
@@ -408,37 +544,26 @@ class DialogueEngine:
                 reply = T.ride_ask_pickup_landmark(lang)
             return TurnResult(reply=reply, session=session)
 
-        # Try to handle numbered choice if we're in obscured landmark mode
-        numbered_idx = nlu.parse_numbered_choice(text, LANDMARKS[:2])
-        if numbered_idx is not None and session.pending_slot == "pickup_choice":
-            lm = LANDMARKS[numbered_idx]
-            session.pickup = lm.name
-            session.pending_slot = None
-            session.pending_choices = []
-            session.obscured_pickup_count = 0
-            session.sub_step = "ask_destination"
-            return TurnResult(reply=T.ride_ask_destination(lang), session=session)
-
-        # Resolve landmark
-        lm = resolve_landmark(text)
-        if lm:
-            session.pickup = lm.name
-            session.obscured_pickup_count = 0
-            session.sub_step = "ask_destination"
-            return TurnResult(reply=T.ride_ask_destination(lang), session=session)
-
-        # Ambiguous
         matches = ambiguous_landmarks(text)
-        if len(matches) > 1:
+        if len(matches) > 1 and all(m.match_score(text) < 1.0 for m in matches):
             names = [m.name for m in matches[:2]]
             reply = T.ride_offer_landmarks(names, lang)
             session.pending_choices = matches[:2]
             session.pending_slot = "pickup_choice"
             return TurnResult(reply=reply, session=session)
 
-        # Give up — retry
+        lm = resolve_landmark(text)
+        if lm:
+            session.pickup = lm.name
+            session.pending_slot = None
+            session.pending_choices = []
+            session.obscured_pickup_count = 0
+            session.slot_retry_counts["pickup"] = 0
+            session.sub_step = "ask_destination"
+            return TurnResult(reply=T.ride_ask_destination(lang), session=session)
+
         session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
-        if session.slot_retry_counts.get("pickup", 0) >= 2:
+        if session.slot_retry_counts["pickup"] >= 2:
             landmark_names = [lm.name for lm in LANDMARKS[:2]]
             reply = T.ride_offer_landmarks(landmark_names, lang)
             session.pending_choices = LANDMARKS[:2]
@@ -447,47 +572,24 @@ class DialogueEngine:
             reply = T.ride_ask_pickup_landmark(lang)
         return TurnResult(reply=reply, session=session)
 
-    def _ride_handle_destination(self, session: DialogueSession, text: str, confidence: float) -> TurnResult:
+    def _ride_handle_destination(self, session: DialogueSession, text: str,
+                                 confidence: float, is_obscured: bool = False) -> TurnResult:
         lang = session.language
 
-        # Correction to pickup
-        if nlu.is_correction(text) and session.pickup:
-            lm = resolve_landmark(text)
-            if lm:
-                session.destination = lm.name
-                # Confirm just destination changed
-                return TurnResult(
-                    reply=f"Destination changed to {lm.name}. " + T.ride_ask_destination(lang),
-                    session=session
-                )
-
-        # Numbered choice if pending
-        if session.pending_slot == "dest_choice":
-            numbered_idx = nlu.parse_numbered_choice(text, session.pending_choices)
+        if session.pending_slot == "dest_choice" and not is_obscured:
+            choices = session.pending_choices or LANDMARKS[:3]
+            numbered_idx = nlu.parse_numbered_choice(text, choices)
             if numbered_idx is not None:
-                lm = session.pending_choices[numbered_idx]
+                lm = choices[numbered_idx]
                 session.destination = lm.name
                 session.pending_slot = None
                 session.pending_choices = []
+                session.slot_retry_counts["destination"] = 0
                 return self._ride_offer_vehicles(session)
 
-        lm = resolve_landmark(text)
-        if lm:
-            session.destination = lm.name
-            return self._ride_offer_vehicles(session)
-
-        matches = ambiguous_landmarks(text)
-        if len(matches) > 1:
-            names = [m.name for m in matches[:2]]
-            reply = T.ride_ambiguous_destination(names, lang)
-            session.pending_choices = matches[:2]
-            session.pending_slot = "dest_choice"
-            return TurnResult(reply=reply, session=session)
-
-        # Low confidence
-        if confidence < 0.7:
+        if confidence < 0.7 or is_obscured:
             session.slot_retry_counts["destination"] = session.slot_retry_counts.get("destination", 0) + 1
-            if session.slot_retry_counts.get("destination", 0) >= 2:
+            if session.slot_retry_counts["destination"] >= 2:
                 names = [lm.name for lm in LANDMARKS[:3]]
                 reply = T.confidence_retry_choices(names, lang)
                 session.pending_choices = LANDMARKS[:3]
@@ -496,7 +598,44 @@ class DialogueEngine:
                 reply = T.confidence_retry_narrow("destination", lang)
             return TurnResult(reply=reply, session=session)
 
-        reply = T.confidence_retry_narrow("destination", lang)
+        if nlu.is_correction(text):
+            negated, replacement = nlu.extract_correction_parts(text)
+            lm_new = resolve_landmark(replacement or text)
+            lm_old = resolve_landmark(negated) if negated else None
+            if lm_new:
+                if lm_old and session.pickup and lm_old.name == session.pickup:
+                    session.pickup = lm_new.name
+                    return TurnResult(
+                        reply=T.ride_slot_updated("pickup", lm_new.name, lang) + " " + T.ride_ask_destination(lang),
+                        session=session,
+                    )
+                session.destination = lm_new.name
+                return self._ride_offer_vehicles(session)
+
+        matches = ambiguous_landmarks(text)
+        if len(matches) > 1 and all(m.match_score(text) < 1.0 for m in matches):
+            names = [m.name for m in matches[:2]]
+            reply = T.ride_ambiguous_destination(names, lang)
+            session.pending_choices = matches[:2]
+            session.pending_slot = "dest_choice"
+            return TurnResult(reply=reply, session=session)
+
+        lm = resolve_landmark(text)
+        if lm:
+            session.destination = lm.name
+            session.pending_slot = None
+            session.pending_choices = []
+            session.slot_retry_counts["destination"] = 0
+            return self._ride_offer_vehicles(session)
+
+        session.slot_retry_counts["destination"] = session.slot_retry_counts.get("destination", 0) + 1
+        if session.slot_retry_counts["destination"] >= 2:
+            names = [lm.name for lm in LANDMARKS[:3]]
+            reply = T.confidence_retry_choices(names, lang)
+            session.pending_choices = LANDMARKS[:3]
+            session.pending_slot = "dest_choice"
+        else:
+            reply = T.confidence_retry_narrow("destination", lang)
         return TurnResult(reply=reply, session=session)
 
     def _ride_offer_vehicles(self, session: DialogueSession) -> TurnResult:
@@ -508,15 +647,17 @@ class DialogueEngine:
     def _ride_handle_vehicle_select(self, session: DialogueSession, text: str, confidence: float) -> TurnResult:
         lang = session.language
 
-        # Handle correction of pickup or destination
         if nlu.is_correction(text):
-            lm = resolve_landmark(text)
-            if lm and session.pickup and session.destination:
-                # Only correct destination (most common correction per SPEC call 3)
-                session.destination = lm.name
+            negated, replacement = nlu.extract_correction_parts(text)
+            lm_new = resolve_landmark(replacement or text)
+            lm_old = resolve_landmark(negated) if negated else None
+            if lm_new:
+                if lm_old and session.pickup and lm_old.name == session.pickup:
+                    session.pickup = lm_new.name
+                else:
+                    session.destination = lm_new.name
                 return self._ride_offer_vehicles(session)
 
-        # Numbered choice
         numbered_idx = nlu.parse_numbered_choice(text, RIDES)
         if numbered_idx is not None:
             session.ride_type = RIDES[numbered_idx].type
@@ -527,9 +668,8 @@ class DialogueEngine:
             session.ride_type = ride.type
             return self._ride_read_back(session)
 
-        # Retry
         session.slot_retry_counts["ride_type"] = session.slot_retry_counts.get("ride_type", 0) + 1
-        if session.slot_retry_counts.get("ride_type", 0) >= 2:
+        if session.slot_retry_counts["ride_type"] >= 2:
             reply = T.confidence_retry_choices([r.type.capitalize() for r in RIDES], lang)
         else:
             reply = T.ride_quote_options(RIDES, lang)
@@ -556,8 +696,6 @@ class DialogueEngine:
 
             ride = next(r for r in RIDES if r.type == session.ride_type)
             booked_reply = T.ride_booked(DRIVER["name"], DRIVER["plate"], ride.eta_minutes, lang)
-
-            # Build receipt
             receipt_text = T.receipt_ride(
                 DRIVER["name"], DRIVER["plate"],
                 session.pickup, session.destination,
@@ -581,25 +719,22 @@ class DialogueEngine:
                 },
                 "receipt_text": receipt_text,
             }
-
             full_reply = booked_reply + "\n\n" + receipt_text
             return TurnResult(reply=full_reply, session=session,
                               receipt=receipt, sms=receipt_text)
 
         if nlu.is_negative(text):
-            # Allow slot correction
+            ride_new = resolve_ride(text)
+            if ride_new and nlu.is_correction(text):
+                session.ride_type = ride_new.type
+                return self._ride_read_back(session)
             lm = resolve_landmark(text)
             if lm:
                 session.destination = lm.name
                 return self._ride_read_back(session)
-            # Cancel
-            session.state = DialogueState.GREETING
-            session.active_flow = None
-            session.sub_step = "ask_service"
-            session.booking_committed = False
+            self._reset_active_flow(session)
             return TurnResult(reply=T.ask_service(lang), session=session)
 
-        # Unclear
         ride = next(r for r in RIDES if r.type == session.ride_type)
         reply = T.ride_confirm_read_back(
             session.pickup, session.destination, ride.type, ride.fare, lang
@@ -615,16 +750,21 @@ class DialogueEngine:
         step = session.sub_step
 
         if step == "ask_area":
-            # Accept any text as delivery area / landmark
+            if confidence < 0.7:
+                session.slot_retry_counts["food_area"] = session.slot_retry_counts.get("food_area", 0) + 1
+                if session.slot_retry_counts["food_area"] >= 2:
+                    return TurnResult(
+                        reply=T.confidence_retry_choices([lm.name for lm in LANDMARKS[:3]], lang),
+                        session=session,
+                    )
+                return TurnResult(reply=T.confidence_retry_narrow("delivery area", lang), session=session)
             lm = resolve_landmark(text)
             area = lm.name if lm else text.strip()
             session.delivery_address = area
             session.sub_step = "list_restaurants"
-            reply = T.food_list_restaurants(RESTAURANTS, lang)
-            return TurnResult(reply=reply, session=session)
+            return TurnResult(reply=T.food_list_restaurants(RESTAURANTS, lang), session=session)
 
         if step == "list_restaurants":
-            # Try numbered choice
             numbered_idx = nlu.parse_numbered_choice(text, RESTAURANTS)
             if numbered_idx is not None:
                 r = RESTAURANTS[numbered_idx]
@@ -634,6 +774,15 @@ class DialogueEngine:
                 reply = T.food_ask_items(r.name, lang) + "\n" + T.food_menu_list(r.menu, lang)
                 return TurnResult(reply=reply, session=session)
 
+            if confidence < 0.7:
+                session.slot_retry_counts["restaurant"] = session.slot_retry_counts.get("restaurant", 0) + 1
+                if session.slot_retry_counts["restaurant"] >= 2:
+                    return TurnResult(
+                        reply=T.confidence_retry_choices([r.name for r in RESTAURANTS[:3]], lang),
+                        session=session,
+                    )
+                return TurnResult(reply=T.confidence_retry_narrow("restaurant", lang), session=session)
+
             rest = resolve_restaurant(text)
             if rest:
                 session.restaurant = rest.name
@@ -642,17 +791,10 @@ class DialogueEngine:
                 reply = T.food_ask_items(rest.name, lang) + "\n" + T.food_menu_list(rest.menu, lang)
                 return TurnResult(reply=reply, session=session)
 
-            # Not found — re-list
-            reply = T.food_list_restaurants(RESTAURANTS, lang)
-            return TurnResult(reply=reply, session=session)
+            return TurnResult(reply=T.food_list_restaurants(RESTAURANTS, lang), session=session)
 
         if step == "add_items":
             rest_obj = next((r for r in RESTAURANTS if r.name == session.restaurant), None)
-
-            # Check "confirm address" / "done" / "order" signals
-            if nlu.is_affirmative(text) and session.cart:
-                session.sub_step = "confirm_address"
-                return TurnResult(reply=T.food_ask_address(lang), session=session)
 
             if rest_obj:
                 items = nlu.parse_food_items(text)
@@ -666,7 +808,6 @@ class DialogueEngine:
                     reply = T.food_cart_update(session.cart_as_tuples(), session.cart_total(), lang)
                     return TurnResult(reply=reply, session=session)
 
-                # Try numbered choice for menu item
                 numbered_idx = nlu.parse_numbered_choice(text, rest_obj.menu)
                 if numbered_idx is not None:
                     mi = rest_obj.menu[numbered_idx]
@@ -674,15 +815,29 @@ class DialogueEngine:
                     reply = T.food_cart_update(session.cart_as_tuples(), session.cart_total(), lang)
                     return TurnResult(reply=reply, session=session)
 
-            reply = T.food_ask_items(session.restaurant or "restaurant", lang)
-            return TurnResult(reply=reply, session=session)
+                # Proceed to address confirmation on "haan/done" OR "nahi/bas/illai" ("nothing else")
+                if session.cart and (nlu.is_affirmative(text) or nlu.is_negative(text) or "bas" in text.lower()):
+                    session.sub_step = "confirm_address"
+                    return TurnResult(reply=T.food_ask_address(lang), session=session)
+
+                if items:
+                    reply = (
+                        T.food_item_not_on_menu(rest_obj.name, lang)
+                        + "\n"
+                        + T.food_menu_list(rest_obj.menu, lang)
+                    )
+                    return TurnResult(reply=reply, session=session)
+
+            if confidence < 0.7:
+                return TurnResult(reply=T.confidence_retry_narrow("item", lang), session=session)
+
+            return TurnResult(reply=T.food_ask_items(session.restaurant or "restaurant", lang), session=session)
 
         if step == "confirm_address":
-            # Accept any text as delivery address (or refine existing)
             lm = resolve_landmark(text)
             if lm:
                 session.delivery_address = lm.name
-            elif text.strip():
+            elif text.strip() and not nlu.is_affirmative(text):
                 session.delivery_address = text.strip()
             session.sub_step = "confirm_order"
             rest_obj = next((r for r in RESTAURANTS if r.name == session.restaurant), None)
@@ -732,7 +887,6 @@ class DialogueEngine:
                 session.sub_step = "add_items"
                 return TurnResult(reply=T.food_ask_items(session.restaurant or "", lang), session=session)
 
-            # Re-read
             rest_obj = next((r for r in RESTAURANTS if r.name == session.restaurant), None)
             eta = rest_obj.prep_minutes if rest_obj else 30
             reply = T.food_confirm_read_back(
@@ -754,45 +908,53 @@ class DialogueEngine:
         if step == "confirm_intent":
             if nlu.is_affirmative(text):
                 session.paper_field_index = 0
-                session.sub_step = f"confirm_field_0"
-                reply = self._paperwork_field_question(session)
-                return TurnResult(reply=reply, session=session)
+                session.paper_editing_field = False
+                session.sub_step = "confirm_field_0"
+                return TurnResult(reply=self._paperwork_field_question(session), session=session)
             if nlu.is_negative(text):
-                session.state = DialogueState.GREETING
-                session.active_flow = None
+                self._reset_active_flow(session)
                 return TurnResult(reply=T.ask_service(lang), session=session)
-            # Re-ask
             return TurnResult(reply=T.paperwork_confirm_intent(lang), session=session)
 
-        # confirm_field_N steps
         if step.startswith("confirm_field_"):
             idx = session.paper_field_index
             field_name = PAPERWORK_FIELDS[idx]
-            field_val = PAPERWORK[field_name]
+            label = (PAPERWORK_LABELS_TAMIL if lang == "ta" else PAPERWORK_LABELS).get(field_name, field_name)
+
+            if session.paper_editing_field:
+                val = text.strip()
+                if val:
+                    session.paperwork_overrides[field_name] = val
+                    session.paper_editing_field = False
+                    return TurnResult(reply=self._paperwork_field_question(session), session=session)
+                return TurnResult(reply=T.paperwork_ask_field_edit(label, lang), session=session)
 
             if nlu.is_affirmative(text):
                 idx += 1
                 session.paper_field_index = idx
                 if idx >= len(PAPERWORK_FIELDS):
-                    # All fields confirmed — save draft and complete
                     return self._paperwork_complete(session)
                 session.sub_step = f"confirm_field_{idx}"
-                reply = self._paperwork_field_question(session)
-                return TurnResult(reply=reply, session=session)
+                return TurnResult(reply=self._paperwork_field_question(session), session=session)
 
-            # Negative / unclear — re-ask same field
-            reply = self._paperwork_field_question(session)
-            return TurnResult(reply=reply, session=session)
+            if nlu.is_negative(text):
+                _, replacement = nlu.extract_correction_parts(text)
+                if replacement:
+                    session.paperwork_overrides[field_name] = replacement
+                    return TurnResult(reply=self._paperwork_field_question(session), session=session)
+                session.paper_editing_field = True
+                return TurnResult(reply=T.paperwork_ask_field_edit(label, lang), session=session)
+
+            return TurnResult(reply=self._paperwork_field_question(session), session=session)
 
         return TurnResult(reply=T.paperwork_confirm_intent(lang), session=session)
 
     def _paperwork_field_question(self, session: DialogueSession) -> str:
         idx = session.paper_field_index
         field_name = PAPERWORK_FIELDS[idx]
-        raw_value = PAPERWORK[field_name]
+        raw_value = session.paperwork_overrides.get(field_name, PAPERWORK[field_name])
         lang = session.language
 
-        # Format value for speech
         if field_name in ("ration_card_number", "mobile"):
             spoken_value = digits_spaced(raw_value)
         elif field_name == "mock_id":
@@ -809,7 +971,7 @@ class DialogueEngine:
         session.state = DialogueState.COMPLETED
         session.sub_step = "completed"
 
-        p = PAPERWORK
+        p = {**PAPERWORK, **session.paperwork_overrides}
         reply = T.paperwork_all_confirmed(p["reference"], p["helpline"], lang)
         receipt_text = T.receipt_paperwork(
             p["full_name"], p["ration_card_number"],
@@ -850,20 +1012,15 @@ class DialogueEngine:
                           receipt=receipt, sms=receipt_text, ration_draft=ration_draft)
 
     # -----------------------------------------------------------------------
-    # RECOVERY state (generic slot recovery)
+    # RECOVERY state
     # -----------------------------------------------------------------------
 
     def _handle_recovery(self, session: DialogueSession, text: str, confidence: float) -> TurnResult:
-        # Delegate back to the active flow
         if session.active_flow:
             session.state = DialogueState(session.active_flow)
             return self.process_turn(session, text, confidence)
         session.state = DialogueState.GREETING
         return TurnResult(reply=T.ask_service(session.language), session=session)
-
-    # -----------------------------------------------------------------------
-    # Helpers
-    # -----------------------------------------------------------------------
 
     def _session_slots(self, session: DialogueSession) -> dict:
         return {

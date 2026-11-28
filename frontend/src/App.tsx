@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { api, SessionState, StatusResponse } from './api'
 
-// ─── Styles (inline, no external CSS deps) ───────────────────────────────────
+// ─── Styles ───────────────────────────────────────────────────────────────────
 const C = {
   bg: '#0f172a', card: '#1e293b', border: '#334155',
   accent: '#6366f1', green: '#22c55e', amber: '#f59e0b',
@@ -11,15 +11,15 @@ const C = {
 
 const style = {
   root: { display: 'flex', flexDirection: 'column' as const, height: '100vh', background: C.bg, color: C.text, fontFamily: 'system-ui, sans-serif', fontSize: 14 },
-  banner: (hasKey: boolean) => ({ background: hasKey ? '#14532d' : '#78350f', color: '#fff', padding: '8px 16px', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }),
-  header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '10px 20px', display: 'flex', alignItems: 'center', gap: 16 },
+  banner: (hasVoice: boolean) => ({ background: hasVoice ? '#14532d' : '#1e3a8a', color: '#fff', padding: '7px 16px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }),
+  header: { background: C.card, borderBottom: `1px solid ${C.border}`, padding: '10px 18px', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const },
   body: { display: 'flex', flex: 1, overflow: 'hidden' },
   col: { display: 'flex', flexDirection: 'column' as const, overflow: 'hidden' },
   panel: { background: C.card, borderRadius: 8, border: `1px solid ${C.border}`, margin: 8, padding: 12, display: 'flex', flexDirection: 'column' as const },
   panelTitle: { fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: C.muted, textTransform: 'uppercase' as const, marginBottom: 8 },
   btn: (color?: string) => ({
     background: color || C.accent, color: '#fff', border: 'none', borderRadius: 6,
-    padding: '6px 12px', cursor: 'pointer', fontSize: 13, fontWeight: 600,
+    padding: '6px 11px', cursor: 'pointer', fontSize: 12, fontWeight: 600,
   }),
   input: { background: C.input, border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, padding: '7px 10px', fontSize: 13, width: '100%', outline: 'none' },
   bubble: (agent: boolean) => ({
@@ -30,19 +30,55 @@ const style = {
     border: `1px solid ${C.border}`, whiteSpace: 'pre-wrap' as const,
     wordBreak: 'break-word' as const,
   }),
-  tag: (color: string) => ({ background: color + '22', color, border: `1px solid ${color}44`, borderRadius: 4, padding: '1px 6px', fontSize: 11, fontWeight: 700 }),
+  tag: (color: string) => ({ background: color + '22', color, border: `1px solid ${color}44`, borderRadius: 4, padding: '2px 7px', fontSize: 11, fontWeight: 700 }),
   badge: (color: string) => ({ background: color, color: '#fff', borderRadius: 4, padding: '2px 7px', fontSize: 11, fontWeight: 700, display: 'inline-block' }),
 }
 
-// ─── Persona quick-select ─────────────────────────────────────────────────────
+// ─── Personas & Quick Utterances ──────────────────────────────────────────────
 const PERSONAS = [
-  { name: 'Ramesh', phone: '+919810000001', lang: 'Hindi', color: '#f59e0b', isNew: false },
-  { name: 'Lakshmi', phone: '+919810000002', lang: 'Tamil', color: '#8b5cf6', isNew: false },
-  { name: 'Vishal', phone: '+919810000003', lang: 'Hinglish', color: '#06b6d4', isNew: false },
-  { name: 'New Caller', phone: '+919810099999', lang: 'Hindi', color: '#10b981', isNew: true },
+  {
+    name: 'Ramesh', phone: '+919810000001', lang: 'Hindi', color: '#f59e0b', isNew: false,
+    samples: ['Auto book karna hai', 'Mandir', 'Railway Station', 'Auto', 'Haan', 'ration card renew karna hai'],
+  },
+  {
+    name: 'Lakshmi', phone: '+919810000002', lang: 'Tamil', color: '#8b5cf6', isNew: false,
+    samples: ['வணக்கம்… khana order karna hai', 'தமிழில் பேசுங்கள்', 'Mandir', 'Sharmaji Ka Dhaba', '1 thali', 'haan', 'Sai Baba Mandir', 'ஆம்'],
+  },
+  {
+    name: 'Vishal', phone: '+919810000003', lang: 'Hinglish', color: '#06b6d4', isNew: false,
+    samples: ['Ride chahiye, ghar se', 'Mandir', 'Metro', 'Metro nahi, Railway Station', 'Auto', 'Haan'],
+  },
+  {
+    name: 'New Caller', phone: '+919810099999', lang: 'Hindi', color: '#10b981', isNew: true,
+    samples: ['Sunita', 'Auto book karna hai', 'Mandir', 'Station', 'Car', 'Haan'],
+  },
 ]
 
-// ─── Utility ─────────────────────────────────────────────────────────────────
+function bcp47ForLang(lang: string): string {
+  if (lang === 'ta') return 'ta-IN'
+  if (lang === 'hinglish') return 'en-IN'
+  return 'hi-IN'
+}
+
+function spaceAlnumChars(code: string): string {
+  return code
+    .trim()
+    .split(/[\s-]+/)
+    .map(part => part.split('').join(' '))
+    .join(', ')
+}
+
+function cleanTextForSpeech(text: string): string {
+  return text
+    .replace(/\[SMS Receipt\]/gi, '')
+    .replace(/\[DEMO Receipt\]/gi, '')
+    .replace(/\b[A-Z]{2}\d{1,2}\s+[A-Z]{1,3}\s+\d{3,4}\b/g, m => spaceAlnumChars(m))
+    .replace(/\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b/g, m => spaceAlnumChars(m))
+    .replace(/₹(\d+)/g, '$1 rupees')
+    .replace(/\n+/g, '. ')
+    .trim()
+}
+
 function langBadge(lang: string) {
   const map: Record<string, string> = { hi: '#f59e0b', hinglish: '#06b6d4', ta: '#8b5cf6' }
   const label: Record<string, string> = { hi: 'HI', hinglish: 'Hinglish', ta: 'TA' }
@@ -54,7 +90,6 @@ function stateBadge(state: string) {
   return <span style={style.badge(color)}>{state}</span>
 }
 
-// ─── Main App ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null)
   const [dashboard, setDashboard] = useState<any>(null)
@@ -69,9 +104,164 @@ export default function App() {
   const [customPhone, setCustomPhone] = useState('+919810099999')
   const [silenceCount, setSilenceCount] = useState(0)
   const [interruptLatency, setInterruptLatency] = useState<number | null>(null)
-  const [lastReceipt, setLastReceipt] = useState<any>(null)
+
+  // Real browser voice states
+  const [ttsEnabled, setTtsEnabled] = useState(true)
+  const [autoSilenceEnabled, setAutoSilenceEnabled] = useState(true)
+  const [cloudVoiceEnabled, setCloudVoiceEnabled] = useState(true)
+  const [isSpeaking, setIsSpeaking] = useState(false)
+  const [isListening, setIsListening] = useState(false)
+  const [interimText, setInterimText] = useState('')
+  const [voiceError, setVoiceError] = useState<string | null>(null)
+  const [silenceCountdownMs, setSilenceCountdownMs] = useState<number | null>(null)
+
   const chatRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const recognitionRef = useRef<any>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const audioUrlRef = useRef<string | null>(null)
+  const silenceTimerRef = useRef<number | null>(null)
+  const silenceIntervalRef = useRef<number | null>(null)
+  const sessionIdRef = useRef<string | null>(null)
+  const sessionLangRef = useRef<string>('hi')
+  const sendTurnRef = useRef<(txt: string, conf?: number, obscured?: boolean) => Promise<void>>(async () => {})
+  const triggerSilenceRef = useRef<() => Promise<void>>(async () => {})
+
+  sessionIdRef.current = sessionId
+  sessionLangRef.current = session?.language || 'hi'
+
+  const speechRecSupported = typeof window !== 'undefined' && (
+    'SpeechRecognition' in window || 'webkitSpeechRecognition' in window
+  )
+  const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window
+
+  const clearSilenceCountdown = useCallback(() => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current)
+      silenceTimerRef.current = null
+    }
+    if (silenceIntervalRef.current !== null) {
+      window.clearInterval(silenceIntervalRef.current)
+      silenceIntervalRef.current = null
+    }
+    setSilenceCountdownMs(null)
+  }, [])
+
+  const startSilenceCountdown = useCallback(() => {
+    clearSilenceCountdown()
+    if (!autoSilenceEnabled || !sessionIdRef.current) return
+    const deadline = performance.now() + 5000
+    setSilenceCountdownMs(5000)
+    silenceIntervalRef.current = window.setInterval(() => {
+      const rem = Math.max(0, deadline - performance.now())
+      setSilenceCountdownMs(rem)
+    }, 100)
+    silenceTimerRef.current = window.setTimeout(() => {
+      clearSilenceCountdown()
+      triggerSilenceRef.current()
+    }, 5000)
+  }, [autoSilenceEnabled, clearSilenceCountdown])
+
+  const stopAllAudio = useCallback(() => {
+    if (audioRef.current) {
+      try { audioRef.current.pause(); audioRef.current.currentTime = 0 } catch {}
+      audioRef.current = null
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current)
+      audioUrlRef.current = null
+    }
+    if (ttsSupported) {
+      window.speechSynthesis.cancel()
+    }
+  }, [ttsSupported])
+
+  const stopSpeechNow = useCallback(async () => {
+    const t0 = performance.now()
+    stopAllAudio()
+    setIsSpeaking(false)
+    const lat = Math.max(1, Math.round(performance.now() - t0))
+    setInterruptLatency(lat)
+    if (sessionIdRef.current) {
+      api.sendInterrupt(sessionIdRef.current).catch(() => {})
+    }
+    return lat
+  }, [stopAllAudio])
+
+  const speakReply = useCallback((text: string, lang: string, callEnded: boolean) => {
+    clearSilenceCountdown()
+    stopAllAudio()
+    if (!ttsEnabled) {
+      if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+      return
+    }
+    const spoken = cleanTextForSpeech(text)
+    if (!spoken) {
+      if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+      return
+    }
+
+    const playBrowserTts = () => {
+      if (!ttsSupported) {
+        if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+        return
+      }
+      const utt = new SpeechSynthesisUtterance(spoken)
+      const bcp = bcp47ForLang(lang)
+      utt.lang = bcp
+      const voices = window.speechSynthesis.getVoices()
+      const match = voices.find(v => v.lang.toLowerCase().startsWith(bcp.slice(0, 2).toLowerCase()))
+        || voices.find(v => v.lang.toLowerCase().includes('in'))
+      if (match) utt.voice = match
+
+      utt.onstart = () => setIsSpeaking(true)
+      utt.onend = () => {
+        setIsSpeaking(false)
+        if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+      }
+      utt.onerror = () => {
+        setIsSpeaking(false)
+        if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+      }
+      setIsSpeaking(true)
+      window.speechSynthesis.speak(utt)
+    }
+
+    if (status?.gemini_configured && cloudVoiceEnabled) {
+      setIsSpeaking(true)
+      api.speakText(spoken, lang)
+        .then(blob => {
+          const url = URL.createObjectURL(blob)
+          audioUrlRef.current = url
+          const audio = new Audio(url)
+          audioRef.current = audio
+          audio.onended = () => {
+            setIsSpeaking(false)
+            if (audioUrlRef.current === url) {
+              URL.revokeObjectURL(url)
+              audioUrlRef.current = null
+            }
+            if (!callEnded && autoSilenceEnabled) startSilenceCountdown()
+          }
+          audio.onerror = () => {
+            setIsSpeaking(false)
+            playBrowserTts()
+          }
+          audio.play().catch(() => {
+            setIsSpeaking(false)
+            playBrowserTts()
+          })
+        })
+        .catch(() => {
+          setIsSpeaking(false)
+          playBrowserTts()
+        })
+      return
+    }
+
+    playBrowserTts()
+  }, [ttsEnabled, ttsSupported, status, cloudVoiceEnabled, autoSilenceEnabled, clearSilenceCountdown, startSilenceCountdown, stopAllAudio])
 
   const refreshDashboard = useCallback(() => {
     api.getDashboard().then(setDashboard).catch(() => {})
@@ -81,8 +271,12 @@ export default function App() {
     api.getStatus().then(setStatus).catch(() => {})
     refreshDashboard()
     const id = setInterval(refreshDashboard, 2500)
-    return () => clearInterval(id)
-  }, [refreshDashboard])
+    return () => {
+      clearInterval(id)
+      clearSilenceCountdown()
+      stopAllAudio()
+    }
+  }, [refreshDashboard, clearSilenceCountdown, stopAllAudio])
 
   useEffect(() => {
     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight
@@ -93,48 +287,86 @@ export default function App() {
   }
 
   const startCall = async () => {
+    clearSilenceCountdown()
+    stopAllAudio()
     setMessages([])
-    setLastReceipt(null)
     setSilenceCount(0)
     setInterruptLatency(null)
+    setVoiceError(null)
     const phoneToCall = selectedPersona.isNew ? customPhone : selectedPersona.phone
     const r = await api.startCall(phoneToCall)
     setSessionId(r.session_id)
     setSession(r.session)
     setCallActive(true)
     addMsg('agent', r.reply)
+    speakReply(r.reply, r.session.language, false)
     setTimeout(() => inputRef.current?.focus(), 100)
   }
 
-  const endCall = () => {
+  const endCall = useCallback(() => {
+    clearSilenceCountdown()
+    stopAllAudio()
+    setIsSpeaking(false)
+    setIsListening(false)
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop() } catch {}
+    }
     setCallActive(false)
     setSessionId(null)
     setSession(null)
-  }
+  }, [clearSilenceCountdown, stopAllAudio])
 
-  const sendTurn = async () => {
-    if (!sessionId || !inputText.trim()) return
-    const text = inputText.trim()
-    setInputText('')
-    addMsg('caller', `${text}${isObscured ? ' [obscured]' : ''}${confidence < 0.7 ? ` [conf:${confidence}]` : ''}`)
-    const r = await api.sendTurn(sessionId, text, confidence, isObscured)
+  const sendTurnText = useCallback(async (rawText: string, overrideConf?: number, overrideObscured?: boolean) => {
+    const sid = sessionIdRef.current
+    if (!sid || !rawText.trim()) return
+    clearSilenceCountdown()
+    if (isSpeaking) {
+      await stopSpeechNow()
+    }
+    const text = rawText.trim()
+    const conf = overrideConf ?? confidence
+    const obscured = overrideObscured ?? isObscured
+    addMsg('caller', `${text}${obscured ? ' [obscured]' : ''}${conf < 0.7 ? ` [conf:${conf.toFixed(2)}]` : ''}`)
+    const r = await api.sendTurn(sid, text, conf, obscured)
     setSession(r.session)
     addMsg('agent', r.reply)
-    if (r.receipt) { setLastReceipt(r.receipt); refreshDashboard() }
-    if (r.call_ended) { endCall(); refreshDashboard() }
+    speakReply(r.reply, r.session.language, r.call_ended)
+    if (r.receipt) refreshDashboard()
+    if (r.call_ended) {
+      endCall()
+      refreshDashboard()
+    }
+  }, [confidence, isObscured, isSpeaking, clearSilenceCountdown, stopSpeechNow, speakReply, refreshDashboard, endCall])
+
+  sendTurnRef.current = sendTurnText
+
+  const sendTurn = async () => {
+    const text = inputText.trim()
+    if (!text) return
+    setInputText('')
+    await sendTurnText(text)
   }
 
-  const sendSilence = async () => {
-    if (!sessionId) return
-    const r = await api.sendSilence(sessionId)
+  const sendSilence = useCallback(async () => {
+    const sid = sessionIdRef.current
+    if (!sid) return
+    clearSilenceCountdown()
+    const r = await api.sendSilence(sid)
     setSilenceCount(c => c + 1)
     addMsg('agent', `[5s SILENCE] ${r.reply}`)
     setSession(r.session)
-    if (r.call_ended) { endCall(); refreshDashboard() }
-  }
+    speakReply(r.reply, r.session.language, r.call_ended)
+    if (r.call_ended) {
+      endCall()
+      refreshDashboard()
+    }
+  }, [clearSilenceCountdown, speakReply, endCall, refreshDashboard])
+
+  triggerSilenceRef.current = sendSilence
 
   const sendDrop = async () => {
     if (!sessionId) return
+    clearSilenceCountdown()
     await api.sendDrop(sessionId)
     addMsg('agent', '[CALL DROPPED — state saved 30 min]')
     endCall()
@@ -143,22 +375,117 @@ export default function App() {
 
   const sendInterrupt = async () => {
     if (!sessionId) return
-    const t0 = performance.now()
-    await api.sendInterrupt(sessionId)
-    const lat = Math.round(performance.now() - t0)
-    setInterruptLatency(lat)
-    addMsg('agent', `[INTERRUPT — latency ${lat}ms]`)
+    const lat = await stopSpeechNow()
+    addMsg('agent', `[INTERRUPT — audio stopped in ${lat}ms]`)
+  }
+
+  // Real microphone voice capture (Web Speech API zero-key primary + Gemini MediaRecorder fallback)
+  const toggleMic = async () => {
+    if (!callActive) return
+    setVoiceError(null)
+    clearSilenceCountdown()
+
+    if (isListening) {
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop() } catch {}
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop()
+      }
+      setIsListening(false)
+      setInterimText('')
+      return
+    }
+
+    // Barge-in immediately if agent is speaking when caller hits Mic
+    if (isSpeaking) {
+      const lat = await stopSpeechNow()
+      addMsg('agent', `[BARGE-IN — stopped TTS in ${lat}ms]`)
+    }
+
+    const useGeminiMic = Boolean(status?.gemini_configured && cloudVoiceEnabled)
+    if (!useGeminiMic && speechRecSupported) {
+      const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+      const rec = new SR()
+      rec.lang = bcp47ForLang(sessionLangRef.current)
+      rec.interimResults = true
+      rec.continuous = false
+
+      rec.onspeechstart = () => {
+        if (ttsSupported && window.speechSynthesis.speaking) {
+          stopSpeechNow()
+        }
+      }
+      rec.onresult = (event: any) => {
+        let interim = ''
+        let finalTx = ''
+        let finalConf = 0.9
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const res = event.results[i]
+          if (res.isFinal) {
+            finalTx += res[0].transcript
+            if (typeof res[0].confidence === 'number' && res[0].confidence > 0) {
+              finalConf = res[0].confidence
+            }
+          } else {
+            interim += res[0].transcript
+          }
+        }
+        setInterimText(interim)
+        if (finalTx.trim()) {
+          setInterimText('')
+          setIsListening(false)
+          sendTurnRef.current(finalTx.trim(), finalConf)
+        }
+      }
+      rec.onerror = (ev: any) => {
+        setIsListening(false)
+        setInterimText('')
+        setVoiceError(`Mic error: ${ev.error}. You can type or use Gemini fallback.`)
+      }
+      rec.onend = () => {
+        setIsListening(false)
+      }
+      recognitionRef.current = rec
+      setIsListening(true)
+      rec.start()
+      return
+    }
+
+    // Fallback: MediaRecorder -> /api/voice/transcribe (requires GEMINI_API_KEY)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mr = new MediaRecorder(stream)
+      const chunks: BlobPart[] = []
+      mr.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data) }
+      mr.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop())
+        setIsListening(false)
+        const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
+        try {
+          const res = await api.transcribeAudio(blob, sessionLangRef.current)
+          if (res.text) await sendTurnRef.current(res.text, res.confidence, res.is_obscured)
+        } catch {
+          setVoiceError('Browser SpeechRecognition unavailable & GEMINI_API_KEY not set.')
+        }
+      }
+      mediaRecorderRef.current = mr
+      setIsListening(true)
+      mr.start()
+    } catch {
+      setVoiceError('Microphone permission denied or unavailable.')
+    }
   }
 
   const doReset = async () => {
     endCall()
     setMessages([])
-    setLastReceipt(null)
     await api.reset()
     refreshDashboard()
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    clearSilenceCountdown()
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendTurn() }
   }
 
@@ -167,7 +494,6 @@ export default function App() {
   const drafts: any[] = dashboard?.ration_drafts || []
   const callbacks: any[] = dashboard?.callbacks || []
 
-  // Ensure all registered personas + any other callers with SMS show up in the simulator
   const activeSmsPhones = Object.keys(smsByPhone)
   const displaySmsCallers = PERSONAS.map(p => ({
     name: p.name,
@@ -175,7 +501,6 @@ export default function App() {
     lang: p.lang,
     color: p.color,
   }))
-  // Also append any phone numbers from DB that aren't already listed
   activeSmsPhones.forEach(ph => {
     if (!displaySmsCallers.some(c => c.phone === ph)) {
       displaySmsCallers.push({
@@ -189,23 +514,56 @@ export default function App() {
 
   return (
     <div style={style.root}>
-      {/* Key status banner */}
-      {status && (
-        <div style={style.banner(status.gemini_configured)}>
-          <span>{status.gemini_configured ? '🟢' : '🟡'}</span>
-          <span style={{ fontWeight: 700 }}>
-            {status.gemini_configured ? 'Voice Mode Ready' : 'Text Simulation Mode'}
-          </span>
-          {status.banner_text && <span style={{ color: '#fde68a' }}>— {status.banner_text}</span>}
-          {status.twilio_configured && <span style={{ marginLeft: 'auto', color: '#86efac' }}>✓ Twilio Connected</span>}
-          {!status.twilio_configured && <span style={{ marginLeft: 'auto', color: '#fca5a5' }}>Twilio not configured</span>}
+      {/* Voice & Key Status Banner */}
+      <div style={style.banner(Boolean(status?.gemini_configured))}>
+        <span>{status?.gemini_configured ? '🟢' : speechRecSupported && ttsSupported ? '🎙️' : '🟡'}</span>
+        <span style={{ fontWeight: 700 }}>
+          {status?.gemini_configured && status?.twilio_configured
+            ? 'Live PSTN + Gemini Voice Ready'
+            : status?.gemini_configured && cloudVoiceEnabled
+              ? 'Gemini Cloud Voice Active (Gemini ASR + Native HI/TA TTS)'
+              : 'Browser Voice Mode (Web Speech ASR/TTS · Zero Keys Required)'}
+        </span>
+        <span style={{ color: '#bfdbfe' }}>
+          {status?.twilio_configured ? '✓ Twilio PSTN Connected' : status?.gemini_configured ? '✓ Gemini Key Active (Twilio optional)' : 'Add GEMINI_API_KEY in .env for Cloud Voice'}
+        </span>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 10, alignItems: 'center' }}>
+          {status?.gemini_configured && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input type="checkbox" checked={cloudVoiceEnabled} onChange={e => setCloudVoiceEnabled(e.target.checked)} />
+              ✨ Gemini Voice
+            </label>
+          )}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+            <input type="checkbox" checked={ttsEnabled} onChange={e => {
+              setTtsEnabled(e.target.checked)
+              if (!e.target.checked) stopAllAudio()
+            }} />
+            🔊 Voice TTS
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+            <input type="checkbox" checked={autoSilenceEnabled} onChange={e => {
+              setAutoSilenceEnabled(e.target.checked)
+              if (!e.target.checked) clearSilenceCountdown()
+            }} />
+            ⏱ Auto 5s Silence
+          </label>
         </div>
-      )}
+      </div>
 
       {/* Header */}
       <div style={style.header}>
         <span style={{ fontSize: 20, fontWeight: 800, color: C.accent }}>🎙 BolAI</span>
-        <span style={{ color: C.muted, fontSize: 13 }}>Native-Language Voice Agent — Indirapuram, Ghaziabad (Pure-Python State Machine)</span>
+        <span style={{ color: C.muted, fontSize: 12 }}>
+          Native-Language Voice Agent (Hindi · Hinglish · Tamil)
+        </span>
+        {isSpeaking && <span style={style.tag(C.green)}>🔊 Speaking…</span>}
+        {isListening && <span style={style.tag(C.red)}>🎤 Listening ({bcp47ForLang(session?.language || 'hi')})…</span>}
+        {silenceCountdownMs !== null && (
+          <span style={style.tag(C.amber)}>
+            ⏳ Silence timeout in {(silenceCountdownMs / 1000).toFixed(1)}s
+          </span>
+        )}
         <button style={{ ...style.btn(C.red), marginLeft: 'auto', fontSize: 11 }} onClick={doReset}>
           Reset Demo
         </button>
@@ -213,10 +571,8 @@ export default function App() {
 
       {/* Body */}
       <div style={style.body}>
-
-        {/* Left: Call Simulator */}
-        <div style={{ ...style.col, width: 370, minWidth: 330, borderRight: `1px solid ${C.border}` }}>
-          {/* Persona picker */}
+        {/* Left: Call Simulator + Live Mic */}
+        <div style={{ ...style.col, width: 390, minWidth: 330, borderRight: `1px solid ${C.border}` }}>
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Caller Persona</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
@@ -229,9 +585,9 @@ export default function App() {
                     border: `1px solid ${p.color}`,
                     fontSize: 12,
                   }}
-                  onClick={() => { setSelectedPersona(p); if (!callActive) {} }}
+                  onClick={() => setSelectedPersona(p)}
                 >
-                  {p.name} <span style={{ opacity: 0.7, fontSize: 10 }}>{p.lang}</span>
+                  {p.name} <span style={{ opacity: 0.75, fontSize: 10 }}>{p.lang}</span>
                 </button>
               ))}
             </div>
@@ -245,20 +601,23 @@ export default function App() {
                 />
               </div>
             ) : (
-              <div style={{ marginTop: 8, fontSize: 11, color: C.muted }}>
-                {selectedPersona.phone}
-              </div>
+              <div style={{ marginTop: 8, fontSize: 11, color: C.muted }}>{selectedPersona.phone}</div>
             )}
           </div>
 
-          {/* Call controls */}
           <div style={{ ...style.panel, flexShrink: 0 }}>
-            <div style={style.panelTitle}>Call Controls</div>
+            <div style={style.panelTitle}>Call & Voice Controls</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
               {!callActive ? (
                 <button style={style.btn(C.green)} onClick={startCall}>📞 Start / Redial</button>
               ) : (
                 <>
+                  <button
+                    style={style.btn(isListening ? C.red : C.accent)}
+                    onClick={toggleMic}
+                  >
+                    {isListening ? '⏹ Stop Mic' : '🎤 Speak'}
+                  </button>
                   <button style={style.btn(C.red)} onClick={sendDrop}>📵 Drop Call</button>
                   <button style={style.btn(C.amber)} onClick={sendSilence}>⏱ 5s Silence</button>
                   <button style={style.btn('#334155')} onClick={sendInterrupt}>✋ Interrupt</button>
@@ -266,11 +625,19 @@ export default function App() {
               )}
             </div>
 
-            {/* Confidence / Obscured controls */}
+            {voiceError && (
+              <div style={{ marginTop: 6, fontSize: 11, color: C.red }}>{voiceError}</div>
+            )}
+            {interimText && (
+              <div style={{ marginTop: 6, fontSize: 11, color: '#93c5fd' }}>
+                Hearing: "{interimText}"
+              </div>
+            )}
+
             {callActive && (
               <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column' as const, gap: 6 }}>
                 <label style={{ fontSize: 11, color: C.muted }}>
-                  Confidence: <strong style={{ color: confidence < 0.7 ? C.red : C.green }}>{confidence.toFixed(2)}</strong>
+                  Simulated ASR Confidence: <strong style={{ color: confidence < 0.7 ? C.red : C.green }}>{confidence.toFixed(2)}</strong>
                 </label>
                 <input type="range" min="0" max="1" step="0.05" value={confidence}
                   onChange={e => setConfidence(parseFloat(e.target.value))}
@@ -284,24 +651,23 @@ export default function App() {
               </div>
             )}
 
-            {/* Stats */}
-            <div style={{ marginTop: 8, display: 'flex', gap: 12, flexWrap: 'wrap' as const }}>
-              {silenceCount > 0 && <span style={style.tag(C.amber)}>Silence #{silenceCount}</span>}
+            <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' as const }}>
+              {silenceCount > 0 && <span style={style.tag(C.amber)}>Silence ×{silenceCount}</span>}
               {interruptLatency !== null && (
                 <span style={style.tag(interruptLatency < 300 ? C.green : C.red)}>
-                  Interrupt {interruptLatency}ms {interruptLatency < 300 ? '✓' : '✗ >300ms'}
+                  Barge-in {interruptLatency}ms {interruptLatency < 300 ? '✓ <300ms' : '✗ >300ms'}
                 </span>
               )}
             </div>
           </div>
 
-          {/* Chat transcript */}
+          {/* Chat transcript + Quick Sample Chips */}
           <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
             <div style={style.panelTitle}>Conversation — {selectedPersona.name}</div>
             <div ref={chatRef} style={{ flex: 1, overflowY: 'auto' as const, display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
               {messages.length === 0 && (
                 <div style={{ color: C.muted, fontSize: 12, textAlign: 'center', marginTop: 20 }}>
-                  Press "Start / Redial" to begin a call
+                  Press "Start / Redial", then click 🎤 Speak or type below
                 </div>
               )}
               {messages.map((m, i) => (
@@ -313,23 +679,35 @@ export default function App() {
                 </div>
               ))}
             </div>
-            {/* Input */}
+
             {callActive && (
-              <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-                <input ref={inputRef} style={style.input} value={inputText}
-                  onChange={e => setInputText(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={`Say something as ${selectedPersona.name}…`} />
-                <button style={style.btn()} onClick={sendTurn}>Send</button>
-              </div>
+              <>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' as const, marginTop: 6 }}>
+                  {selectedPersona.samples.map((s, idx) => (
+                    <button
+                      key={idx}
+                      style={{ ...style.btn('#334155'), fontSize: 10, padding: '3px 7px' }}
+                      onClick={() => sendTurnText(s)}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                  <input ref={inputRef} style={style.input} value={inputText}
+                    onFocus={clearSilenceCountdown}
+                    onChange={e => { setInputText(e.target.value); clearSilenceCountdown() }}
+                    onKeyDown={handleKeyDown}
+                    placeholder={`Speak or type as ${selectedPersona.name}…`} />
+                  <button style={style.btn()} onClick={sendTurn}>Send</button>
+                </div>
+              </>
             )}
           </div>
         </div>
 
         {/* Centre: Live status + SMS Simulator */}
         <div style={{ ...style.col, flex: 1, minWidth: 0 }}>
-
-          {/* Live-call status */}
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>Live Call Status</div>
             {session ? (
@@ -343,7 +721,8 @@ export default function App() {
                 {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span><strong>{session.restaurant}</strong></div>}
                 {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span><strong>{session.delivery_address}</strong></div>}
                 {session.booking_committed && <div><span style={style.tag(C.green)}>✓ Booked</span></div>}
-                {(session as any).food_ordered && <div><span style={style.tag(C.green)}>✓ Ordered</span></div>}
+                {session.food_ordered && <div><span style={style.tag(C.green)}>✓ Ordered</span></div>}
+                {session.paperwork_done && <div><span style={style.tag(C.green)}>✓ Draft Saved</span></div>}
                 {session.silence_timeout_count > 0 && <div><span style={style.tag(C.amber)}>Silence ×{session.silence_timeout_count}</span></div>}
               </div>
             ) : (
@@ -351,7 +730,6 @@ export default function App() {
             )}
           </div>
 
-          {/* SMS Simulator Panel */}
           <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
             <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
             <div style={{ display: 'flex', gap: 8, flex: 1, overflow: 'hidden' }}>
@@ -381,9 +759,7 @@ export default function App() {
         </div>
 
         {/* Right: Receipts, Drafts, Callbacks */}
-        <div style={{ ...style.col, width: 340, minWidth: 280, borderLeft: `1px solid ${C.border}` }}>
-
-          {/* Receipts */}
+        <div style={{ ...style.col, width: 320, minWidth: 260, borderLeft: `1px solid ${C.border}` }}>
           <div style={{ ...style.panel, flex: 1, overflow: 'hidden' }}>
             <div style={style.panelTitle}>🧾 Receipts ({receipts.length})</div>
             <div style={{ flex: 1, overflowY: 'auto' as const }}>
@@ -402,7 +778,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Ration Drafts */}
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>📄 Ration Card Drafts ({drafts.length})</div>
             {drafts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No drafts saved</div>}
@@ -415,7 +790,6 @@ export default function App() {
             ))}
           </div>
 
-          {/* Callbacks */}
           <div style={{ ...style.panel, flexShrink: 0 }}>
             <div style={style.panelTitle}>📞 Callback Records ({callbacks.length})</div>
             {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}

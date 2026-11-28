@@ -1,24 +1,56 @@
 """
-Key-safe config loader. Never raises on missing .env or missing keys.
+Key-safe config loader. Auto-loads .env from repo root if present.
+Never raises on missing .env or missing keys.
 """
 from __future__ import annotations
 import os
+from pathlib import Path
+
+
+def _load_dotenv() -> None:
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and val and not os.environ.get(key):
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
+_load_dotenv()
 
 
 def _env(key: str, default: str = "") -> str:
-    return os.environ.get(key, default) or default
+    return (os.environ.get(key, default) or default).strip()
 
 
 GEMINI_API_KEY: str = _env("GEMINI_API_KEY")
+GEMINI_MODEL: str = _env("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_TTS_MODEL: str = _env("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
+GEMINI_LIVE_MODEL: str = _env("GEMINI_LIVE_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
+
 TWILIO_ACCOUNT_SID: str = _env("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN: str = _env("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER: str = _env("TWILIO_PHONE_NUMBER")
 
 GEMINI_CONFIGURED: bool = bool(GEMINI_API_KEY)
 TWILIO_CONFIGURED: bool = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER)
-MODE: str = "voice_ready" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED) else "text_simulation"
+MODE: str = (
+    "voice_ready" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
+    else "gemini_voice" if GEMINI_CONFIGURED
+    else "text_simulation"
+)
 
 BANNER_TEXT: str = (
     "" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
+    else "Gemini Voice ready (Twilio optional)" if GEMINI_CONFIGURED
     else "Key not set — add keys in .env to enable live voice"
 )
