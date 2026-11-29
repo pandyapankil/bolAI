@@ -64,7 +64,7 @@ bolAI/
 │   ├── runtime/                 # InterruptionController (<300ms) & SilenceTimer
 │   └── voice/                   # Gemini Live/REST bridge & Twilio Media Stream handler
 ├── frontend/                    # React + Vite simulator, pipeline stepper, DTMF & dashboard
-├── tests/                       # Pytest suite (63 tests), acceptance suite (106 assertions), Playwright E2E (35 checks)
+├── tests/                       # Pytest suite (65 tests), acceptance suite (106 assertions), Playwright E2E (35 checks)
 ├── fixtures.json                # Caller personas, landmarks, rides, restaurants, paperwork data
 ├── Dockerfile                   # Multi-stage Vite + FastAPI production image
 └── docker-compose.yml           # Single-command startup on port 3000
@@ -75,7 +75,7 @@ bolAI/
 ## Verification
 
 ```bash
-# Backend state-machine, consent, audio-hygiene & endpoint tests (63 passed)
+# Backend state-machine, consent, audio-hygiene & endpoint tests (65 passed)
 python3 -m pytest -q
 
 # Full SPEC acceptance scenarios (106 assertions across 5 calls)

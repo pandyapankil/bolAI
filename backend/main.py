@@ -2,7 +2,9 @@
 FastAPI application — HTTP JSON API + WebSocket text/voice sim + Twilio voice + static SPA mount.
 """
 from __future__ import annotations
+import base64
 from collections import defaultdict, deque
+import hashlib
 import hmac
 import json
 import os
@@ -58,6 +60,40 @@ def _check_admin_token(request: Request) -> bool:
     return bool(token) and hmac.compare_digest(token, expected)
 
 
+def _make_session_token(session_id: str, caller_phone: str, ttl_seconds: int = 86400) -> str:
+    exp = int(time.time()) + ttl_seconds
+    norm_phone = normalize_phone(caller_phone)
+    payload_raw = f"{session_id}|{norm_phone}|{exp}".encode("utf-8")
+    payload_b64 = base64.urlsafe_b64encode(payload_raw).decode("ascii")
+    sig = hmac.new(
+        config.SESSION_TOKEN_SECRET.encode("utf-8"),
+        payload_b64.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{payload_b64}.{sig}"
+
+
+def _verify_session_token(token: str) -> Optional[tuple[str, str]]:
+    if not token or "." not in token:
+        return None
+    try:
+        payload_b64, sig = token.strip().split(".", 1)
+        expected = hmac.new(
+            config.SESSION_TOKEN_SECRET.encode("utf-8"),
+            payload_b64.encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            return None
+        decoded = base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8")
+        session_id, caller_phone, exp_str = decoded.rsplit("|", 2)
+        if time.time() > int(exp_str):
+            return None
+        return session_id, caller_phone
+    except Exception:
+        return None
+
+
 def _enforce_voice_rate_limit(request: Request) -> None:
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
@@ -97,20 +133,29 @@ def api_status():
 @app.get("/api/dashboard")
 def api_dashboard(request: Request, phone: Optional[str] = None):
     has_admin = _check_admin_token(request)
-    if config.ADMIN_API_TOKEN and not has_admin and not phone:
-        raise HTTPException(status_code=403, detail="Admin token or caller phone filter required")
+    scoped_phone: Optional[str] = None
+    if config.ADMIN_API_TOKEN and not has_admin:
+        sess_tok = request.headers.get("x-session-token") or ""
+        parsed = _verify_session_token(sess_tok)
+        if not parsed:
+            raise HTTPException(status_code=403, detail="Admin token or valid X-Session-Token required")
+        _, token_phone = parsed
+        if phone and normalize_phone(phone) != token_phone:
+            raise HTTPException(status_code=403, detail="Session token does not match requested caller phone")
+        scoped_phone = token_phone
+    elif phone:
+        scoped_phone = normalize_phone(phone)
 
     data = db.get_dashboard_data()
     sessions = sm.get_all_sessions()
-    if phone:
-        norm = normalize_phone(phone)
-        data["receipts"] = [r for r in data["receipts"] if r.get("caller_phone") == norm]
+    if scoped_phone:
+        data["receipts"] = [r for r in data["receipts"] if r.get("caller_phone") == scoped_phone]
         data["sms_by_caller"] = {
-            k: v for k, v in data["sms_by_caller"].items() if k == norm
+            k: v for k, v in data["sms_by_caller"].items() if k == scoped_phone
         }
-        data["ration_drafts"] = [d for d in data["ration_drafts"] if d.get("caller_phone") == norm]
-        data["callbacks"] = [c for c in data["callbacks"] if c.get("caller_phone") == norm]
-        sessions = [s for s in sessions if s.get("caller_phone") == norm]
+        data["ration_drafts"] = [d for d in data["ration_drafts"] if d.get("caller_phone") == scoped_phone]
+        data["callbacks"] = [c for c in data["callbacks"] if c.get("caller_phone") == scoped_phone]
+        sessions = [s for s in sessions if s.get("caller_phone") == scoped_phone]
     data["active_sessions"] = sessions
     return data
 
@@ -128,6 +173,7 @@ def api_sim_start(req: StartCallRequest):
     )
     return {
         "session_id": session.session_id,
+        "session_token": _make_session_token(session.session_id, session.caller_phone),
         "reply": reply,
         "session": session.to_dict(),
         "is_redial": dropped is not None,

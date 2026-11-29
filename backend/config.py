@@ -4,6 +4,7 @@ Never raises on missing .env or missing keys.
 """
 from __future__ import annotations
 import os
+import secrets
 from pathlib import Path
 
 
@@ -46,6 +47,8 @@ ENABLE_REAL_SMS: bool = _env("ENABLE_REAL_SMS", "false").lower() == "true"
 TWILIO_VALIDATE_SIGNATURE: bool = _env("TWILIO_VALIDATE_SIGNATURE", "false").lower() == "true"
 PUBLIC_BASE_URL: str = _env("PUBLIC_BASE_URL", "")
 ADMIN_API_TOKEN: str = _env("ADMIN_API_TOKEN", "")
+SESSION_TOKEN_SECRET: str = _env("SESSION_TOKEN_SECRET", "") or ADMIN_API_TOKEN or secrets.token_hex(32)
+SPEC_STRICT_GREETING: bool = _env("SPEC_STRICT_GREETING", "false").lower() == "true"
 
 GEMINI_CONFIGURED: bool = bool(GEMINI_API_KEY)
 TWILIO_CONFIGURED: bool = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER)

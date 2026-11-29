@@ -621,3 +621,10 @@ def test_guardrail_telemetry_on_consent_block_and_correction():
     r_cancel = engine.process_turn(s, "do not book, yes")
     assert r_cancel.guardrail and r_cancel.guardrail["kind"] == "consent_blocked"
     assert not s.booking_committed and r_cancel.receipt is None
+
+
+
+def test_spec_strict_greeting_flag(monkeypatch):
+    monkeypatch.setattr(T.config, "SPEC_STRICT_GREETING", True)
+    assert T.greeting_known("Ramesh", "hi").startswith("Namaste! வணக்கம்!")
+    assert T.greeting_unknown("ta").startswith("Namaste! வணக்கம்!")

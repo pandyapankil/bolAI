@@ -691,11 +691,54 @@ def test_upsample_8k_to_16k_and_post_turncomplete_transcript_flush(monkeypatch):
     asyncio.run(run())
 
 
-def test_admin_token_allows_caller_scoped_dashboard(monkeypatch):
-    monkeypatch.setattr(config, "ADMIN_API_TOKEN", "adm-123")
-    st_scoped, _, body_scoped = asyncio.run(
+def test_admin_token_requires_session_token_for_scoped_dashboard(monkeypatch):
+    from backend import main as m
+    monkeypatch.setattr(m.config, "ADMIN_API_TOKEN", "adm-123")
+
+    # Unauthenticated phone enumeration must be rejected with 403
+    st_idor, _, _ = asyncio.run(
         _asgi_request("GET", "/api/dashboard?phone=%2B919810000001")
     )
-    assert st_scoped == 200
-    parsed = json.loads(body_scoped.decode("utf-8"))
+    assert st_idor == 403
+
+    # Start a session -> receive session_token scoped strictly to Ramesh (+919810000001)
+    st_start, _, start_data = _json_req("POST", "/api/sim/start", {"phone": "+919810000001"})
+    assert st_start == 200
+    sess_tok = start_data["session_token"]
+    assert sess_tok
+
+    st_ok, _, body_ok = asyncio.run(
+        _asgi_request(
+            "GET",
+            "/api/dashboard",
+            headers=[(b"x-session-token", sess_tok.encode("ascii"))],
+        )
+    )
+    assert st_ok == 200
+    parsed = json.loads(body_ok.decode("utf-8"))
     assert "receipts" in parsed and "sms_by_caller" in parsed
+
+    # Session token cannot query a different caller's phone (403)
+    st_cross, _, _ = asyncio.run(
+        _asgi_request(
+            "GET",
+            "/api/dashboard?phone=%2B919810000002",
+            headers=[(b"x-session-token", sess_tok.encode("ascii"))],
+        )
+    )
+    assert st_cross == 403
+
+
+def test_twilio_stream_token_fails_closed_against_forged_64_hex(monkeypatch):
+    monkeypatch.setattr(config, "TWILIO_AUTH_TOKEN", "secret-token")
+    monkeypatch.setattr(th.config, "TWILIO_AUTH_TOKEN", "secret-token")
+    stream_url = "wss://example.com/ws/twilio-stream"
+
+    forged = f"{int(time.time()) + 300}.{'0' * 64}"
+    assert th._verify_stream_token(forged) is False
+    assert th._verify_stream_token(forged, stream_url) is False
+
+    valid = th._make_stream_token(stream_url)
+    assert th._verify_stream_token(valid) is False  # fail closed without stream_url
+    assert th._verify_stream_token(valid, "wss://evil.com/ws/twilio-stream") is False
+    assert th._verify_stream_token(valid, stream_url) is True

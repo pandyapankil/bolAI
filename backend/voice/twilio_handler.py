@@ -193,8 +193,22 @@ def _make_stream_token(stream_url: str, ttl_seconds: int = 300) -> str:
     return f"{exp}.{sig}"
 
 
+def _resolve_ws_stream_url(websocket: WebSocket) -> str:
+    if config.PUBLIC_BASE_URL:
+        base = config.PUBLIC_BASE_URL.rstrip("/")
+        parsed = urllib.parse.urlparse(base)
+        ws_scheme = "wss" if parsed.scheme == "https" else "ws"
+        return f"{ws_scheme}://{parsed.netloc}/ws/twilio-stream"
+    ws_url = getattr(websocket, "url", None)
+    raw_scheme = websocket.headers.get("x-forwarded-proto") or (ws_url.scheme if ws_url else "ws")
+    proto = "wss" if str(raw_scheme).split(",")[0].strip().lower() in ("https", "wss") else "ws"
+    host = websocket.headers.get("x-forwarded-host") or websocket.headers.get("host", "")
+    path = ws_url.path if ws_url else "/ws/twilio-stream"
+    return f"{proto}://{host}{path}" if host else ""
+
+
 def _verify_stream_token(token: str, stream_url: str = "") -> bool:
-    if not token or "." not in token or not config.TWILIO_AUTH_TOKEN:
+    if not token or "." not in token or not config.TWILIO_AUTH_TOKEN or not stream_url:
         return False
     try:
         exp_str, sig = token.split(".", 1)
@@ -203,15 +217,13 @@ def _verify_stream_token(token: str, stream_url: str = "") -> bool:
         return False
     if time.time() > exp:
         return False
-    if stream_url:
-        payload = f"{stream_url}|{exp}"
-        expected = hmac.new(
-            config.TWILIO_AUTH_TOKEN.encode("utf-8"),
-            payload.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        return hmac.compare_digest(expected, sig)
-    return len(sig) == 64
+    payload = f"{stream_url}|{exp}"
+    expected = hmac.new(
+        config.TWILIO_AUTH_TOKEN.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, sig)
 
 
 def _resolve_public_urls(request: Request) -> tuple[str, str]:
@@ -290,7 +302,7 @@ async def twilio_stream_ws(websocket: WebSocket):
             if not verify_twilio_signature(check_url, {}, sig, config.TWILIO_AUTH_TOKEN):
                 await websocket.close(code=1008)
                 return
-        elif token_qs and not _verify_stream_token(token_qs):
+        elif token_qs and not _verify_stream_token(token_qs, _resolve_ws_stream_url(websocket)):
             await websocket.close(code=1008)
             return
 
@@ -419,7 +431,7 @@ async def twilio_stream_ws(websocket: WebSocket):
 
                 if config.TWILIO_VALIDATE_SIGNATURE and not websocket.headers.get("x-twilio-signature"):
                     tok = custom_params.get("stream_token") or websocket.query_params.get("token", "")
-                    if not _verify_stream_token(str(tok)):
+                    if not _verify_stream_token(str(tok), _resolve_ws_stream_url(websocket)):
                         await websocket.close(code=1008)
                         break
 

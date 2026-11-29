@@ -97,14 +97,14 @@ flowchart TD
 
 ## 5. Verification Status (Honest Test & Audit Scope)
 
-1. **Automated Offline Backend Test Suite (`63 / 63` passed locally):**
+1. **Automated Offline Backend Test Suite (`65 / 65` passed locally):**
    ```bash
    BOLAI_DB_PATH=/tmp/bolai-test.sqlite3 python3 -m pytest -v tests/
    ```
    - [tests/test_acceptance_calls.py](tests/test_acceptance_calls.py): **5 scenario tests** (`test_call_1` .. `test_call_5`, **106 assertions** via standalone runner) exercising the dialogue engine in text mode. Call 3 measures scripted text execution runtime rather than live PSTN audio, and Call 4 measures local `InterruptionController` callback invocation latency rather than audible media stoppage.
    - [tests/test_milestone_2.py](tests/test_milestone_2.py): **5 tests** for repeat/new caller detection, SQLite roundtrips, real expired-TTL drop exclusion, completed-call drop exclusion, and double-silence callback record creation.
-   - [tests/test_milestone_3.py](tests/test_milestone_3.py): **15 tests** using test doubles & offline mocks for `InterruptionController` callback latency, `SilenceTimer` 50 ms scheduling check, G.711 μ-law ↔ PCM16 round-trip, 24 kHz→8 kHz downsampling, 8 kHz→16 kHz upsampling, key gating, mocked `/api/voice/speak` WAV synthesis & malformed REST ASR safety, mocked `GeminiLiveBridge` `setupComplete` handshake & post-`turnComplete` idle-flush buffering, mocked Twilio 2-chunk mark barge-in & goodbye close lifecycle, and `ENABLE_REAL_SMS=false` / HMAC-SHA1 signature / `ADMIN_API_TOKEN` checks.
-   - [tests/test_rules.py](tests/test_rules.py): **38 tests** covering formatters, `format_tts_text` language-consistent spoken numbers, clean Tamil template checks, exhaustive template word/question validation, adversarial consent rejection matrices (quoted `"yes"`, negation, low confidence, obscured audio), Devanagari & Tamil end-to-end flows, multi-slot route & food NLU, guardrail telemetry, anonymous call isolation, exact SQLite food-resume sub-step preservation, pickup slot correction, and >15-word free-form address clamping.
+   - [tests/test_milestone_3.py](tests/test_milestone_3.py): **16 tests** using test doubles & offline mocks for `InterruptionController` callback latency, `SilenceTimer` 50 ms scheduling check, G.711 μ-law ↔ PCM16 round-trip, 24 kHz→8 kHz downsampling, 8 kHz→16 kHz upsampling, key gating, mocked `/api/voice/speak` WAV synthesis & malformed REST ASR safety, mocked `GeminiLiveBridge` `setupComplete` handshake & post-`turnComplete` idle-flush buffering, mocked Twilio 2-chunk mark barge-in & goodbye close lifecycle, and `ENABLE_REAL_SMS=false` / HMAC-SHA1 signature / `ADMIN_API_TOKEN` checks.
+   - [tests/test_rules.py](tests/test_rules.py): **39 tests** covering formatters, `format_tts_text` language-consistent spoken numbers, clean Tamil template checks, exhaustive template word/question validation, adversarial consent rejection matrices (quoted `"yes"`, negation, low confidence, obscured audio), Devanagari & Tamil end-to-end flows, multi-slot route & food NLU, guardrail telemetry, anonymous call isolation, exact SQLite food-resume sub-step preservation, pickup slot correction, and >15-word free-form address clamping.
 2. **Playwright Browser E2E Suite (`35 / 35` checks passed against live `:3000` Docker container):**
    ```bash
    node tests/e2e_ui_test.mjs --headless --fast
@@ -113,7 +113,7 @@ flowchart TD
 3. **Frontend Build:** `npm --prefix frontend run build` compiles TypeScript + Vite bundle cleanly into `frontend/dist/`.
 4. **Unverified Live Surface & Security Notes:**
    - **Live PSTN Handset & Acoustic SLA:** Live PSTN keypad-phone dialing through Twilio, end-to-end Gemini Live caller-audio loop on a real handset, true acoustic `<300ms` barge-in measurement, and 90-second live telephony completion remain **unverified** without Twilio credentials, a public `wss://` domain, and an Indian mobile call.
-   - **Known Minor Security / Token Edge Cases:** `_verify_stream_token()` in [backend/voice/twilio_handler.py](backend/voice/twilio_handler.py#L422) does not pass `stream_url`, falling back to a 64-hex length check rather than binding the HMAC to the WebSocket URL; `/api/dashboard?phone=...` in [backend/main.py](backend/main.py#L98) allows caller-phone queries without session ownership tokens even when `ADMIN_API_TOKEN` is set.
+   - **Hardened Stream & Session Security:** `_verify_stream_token()` in [backend/voice/twilio_handler.py](backend/voice/twilio_handler.py#L209) now fails closed against a resolved WebSocket `stream_url` HMAC (no 64-hex fallback); `/api/dashboard` in [backend/main.py](backend/main.py#L130) enforces an HMAC `X-Session-Token` (issued on `/api/sim/start`) whenever `ADMIN_API_TOKEN` is set; and `SPEC_STRICT_GREETING=true` in [backend/config.py](backend/config.py#L51) provides a one-flag toggle if literal mixed-greeting checks are needed.
 
 ---
 

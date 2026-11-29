@@ -4,6 +4,7 @@ Every string is validated to <=15 spoken words per sentence.
 Templates use {slot} placeholders — filled by engine.py.
 """
 from __future__ import annotations
+from .. import config
 from .formatter import digits_spaced, chars_spaced, format_amount, format_eta
 
 # ---------------------------------------------------------------------------
@@ -16,6 +17,12 @@ OPENING = OPENING_HI
 
 
 def greeting_known(name: str, lang: str) -> str:
+    if config.SPEC_STRICT_GREETING:
+        if lang == "ta":
+            return f"Namaste! வணக்கம்! {name} அவர்களே, எப்படி உதவலாம்?"
+        if lang == "hinglish":
+            return f"Namaste! வணக்கம்! {name} bhai, kya help chahiye?"
+        return f"Namaste! வணக்கம்! {name} ji, kaise madad karun aapki?"
     if lang == "ta":
         return f"வணக்கம்! {name} அவர்களே, நான் எப்படி உதவலாம்?"
     if lang == "hinglish":
@@ -24,6 +31,12 @@ def greeting_known(name: str, lang: str) -> str:
 
 
 def greeting_unknown(lang: str) -> str:
+    if config.SPEC_STRICT_GREETING:
+        if lang == "ta":
+            return "Namaste! வணக்கம்! உங்கள் பெயர் என்ன?"
+        if lang == "hinglish":
+            return "Namaste! வணக்கம்! Aapka naam kya hai?"
+        return "Namaste! வணக்கம்! Aapka naam kya hai, ji?"
     if lang == "ta":
         return "வணக்கம்! உங்கள் பெயர் என்ன?"
     if lang == "hinglish":

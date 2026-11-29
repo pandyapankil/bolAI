@@ -269,6 +269,7 @@ export default function App() {
   const silenceTimerRef = useRef<number | null>(null)
   const silenceIntervalRef = useRef<number | null>(null)
   const sessionIdRef = useRef<string | null>(null)
+  const sessionTokenRef = useRef<string | null>(null)
   const sessionLangRef = useRef<string>('hi')
   const handsFreeMicRef = useRef<boolean>(false)
   const autoSilenceEnabledRef = useRef<boolean>(true)
@@ -508,9 +509,9 @@ export default function App() {
 
   const activePersonaPhone = selectedPersona.isNew ? customPhone : selectedPersona.phone
   const refreshDashboard = useCallback(() => {
-    api.getDashboard().then(setDashboard).catch(err => {
-      if (err?.status === 403 && activePersonaPhone) {
-        api.getDashboard(activePersonaPhone).then(setDashboard).catch(() => {})
+    api.getDashboard(undefined, sessionTokenRef.current).then(setDashboard).catch(err => {
+      if (err?.status === 403 && activePersonaPhone && sessionTokenRef.current) {
+        api.getDashboard(activePersonaPhone, sessionTokenRef.current).then(setDashboard).catch(() => {})
       }
     })
   }, [activePersonaPhone])
@@ -556,6 +557,7 @@ export default function App() {
     const phoneToCall = selectedPersona.isNew ? customPhone : selectedPersona.phone
     const r = await api.startCall(phoneToCall)
     sessionIdRef.current = r.session_id
+    if (r.session_token) sessionTokenRef.current = r.session_token
     setSessionId(r.session_id)
     setSession(r.session)
     setCallActive(true)
@@ -908,6 +910,7 @@ export default function App() {
   }
 
   const doReset = async () => {
+    sessionTokenRef.current = null
     endCall(false)
     setMessages([])
     setLastGuardrail(null)
@@ -999,6 +1002,12 @@ export default function App() {
         <span style={{ fontSize: 20, fontWeight: 800, color: C.accent }}>🎙 BolAI</span>
         <span style={{ color: C.muted, fontSize: 12 }}>
           Native-Language Voice Agent (Hindi · Hinglish · Tamil)
+        </span>
+        <span
+          style={{ ...style.tag('#94a3b8'), fontWeight: 500, fontSize: 10 }}
+          title="Synthetic Indirapuram fixtures — zero live ride, food, SMS, or government portal APIs"
+        >
+          Synthetic Demo Fixtures
         </span>
         {isSpeaking && (
           <span style={{ ...style.tag(C.green), display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -1273,7 +1282,7 @@ export default function App() {
           </div>
 
           <div data-testid="sms-panel" style={{ ...style.panel, flex: '0.9 1 0', minHeight: 120, overflow: 'hidden' }}>
-            <div style={style.panelTitle}>📱 SMS Simulator (In Caller's Language & Exact Digits)</div>
+            <div style={style.panelTitle}>📱 Caller SMS Receipt Feed (Demo · Caller Language & Exact Digits)</div>
             <div className="bolai-sms-grid">
               {displaySmsCallers.map(p => {
                 const callerSms = smsByPhone[p.phone]

@@ -50,9 +50,11 @@ export const api = {
   getStatus: (): Promise<StatusResponse> =>
     fetch(`${BASE}/api/status`).then(r => r.json()),
 
-  getDashboard: async (phone?: string): Promise<any> => {
+  getDashboard: async (phone?: string, sessionToken?: string | null): Promise<any> => {
     const qs = phone ? `?phone=${encodeURIComponent(phone)}` : ''
-    const r = await fetch(`${BASE}/api/dashboard${qs}`)
+    const headers: Record<string, string> = {}
+    if (sessionToken) headers['X-Session-Token'] = sessionToken
+    const r = await fetch(`${BASE}/api/dashboard${qs}`, { headers })
     if (!r.ok) {
       const err: any = new Error(`Dashboard error ${r.status}`)
       err.status = r.status
@@ -61,7 +63,7 @@ export const api = {
     return r.json()
   },
 
-  startCall: (phone: string, caller_name?: string): Promise<{ session_id: string; reply: string; session: SessionState; is_redial: boolean }> =>
+  startCall: (phone: string, caller_name?: string): Promise<{ session_id: string; session_token: string; reply: string; session: SessionState; is_redial: boolean }> =>
     fetch(`${BASE}/api/sim/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
