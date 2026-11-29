@@ -25,10 +25,10 @@ COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 # Create data directory for SQLite
 RUN mkdir -p /app/data
 
-# Healthcheck
+# Healthcheck (honors dynamic PaaS PORT env var)
 HEALTHCHECK --interval=10s --timeout=5s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:3000/api/health')"
+  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://localhost:{os.environ.get(\"PORT\", \"3000\")}/api/health')"
 
 EXPOSE 3000
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "3000", "--workers", "1"]
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-3000} --workers 1"]

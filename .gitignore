@@ -40,3 +40,9 @@ data/*.db-journal
 .DS_Store
 .env
 artifacts/
+
+# Local hackathon prep / generated helper docs
+BolAI_Idea_Deck*.pdf
+HACKATHON_*.md
+VIDEO_SCRIPT.md
+skills/
