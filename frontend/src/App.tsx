@@ -3,11 +3,13 @@ import { api, GuardrailEvent, SessionState, StatusResponse } from './api'
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const C = {
-  bg: '#0F1115', card: '#161920', border: '#252A34',
-  accent: '#2B3240', primaryBtn: '#ECEFF4', primaryInk: '#0F1115',
-  slate: '#94A3B8', green: '#10B981', amber: '#D97706',
-  red: '#EF4444', text: '#ECEFF4', muted: '#8B94A6',
-  input: '#11141A', dangerSurface: '#1D1518', dangerBorder: '#4B252B', dangerInk: '#FCA5A5',
+  bg: '#F6F3EC', card: '#FFFFFF', border: '#E2DBD0',
+  accent: '#EFEAE0', primaryBtn: '#18181B', primaryInk: '#FFFFFF',
+  brand: '#C2410C',
+  slate: '#475569', green: '#15803D', amber: '#B45309',
+  red: '#B91C1C', text: '#161618', muted: '#57534E',
+  input: '#FFFFFF', subCard: '#FAF8F4',
+  dangerSurface: '#FEF2F2', dangerBorder: '#F87171', dangerInk: '#991B1B',
 }
 
 const FONT_STACK = "'Inter', 'Noto Sans Devanagari', 'Noto Sans Tamil', system-ui, -apple-system, sans-serif"
@@ -15,30 +17,32 @@ const FONT_STACK = "'Inter', 'Noto Sans Devanagari', 'Noto Sans Tamil', system-u
 const style = {
   root: { fontFamily: FONT_STACK },
   banner: (_hasVoice: boolean) => ({
-    background: '#13161D', color: C.text, borderBottom: `1px solid ${C.border}`,
+    background: '#EFEAE0', color: C.text, borderBottom: `1px solid ${C.border}`,
     padding: '5px 16px', fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0,
   }),
-  header: { background: C.bg, borderBottom: `1px solid ${C.border}`, padding: '7px 16px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0 },
+  header: { background: '#FFFFFF', borderBottom: `1px solid ${C.border}`, padding: '7px 16px', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, flexShrink: 0 },
   body: { },
   col: { },
   panel: { background: C.card, borderRadius: 7, border: `1px solid ${C.border}`, margin: 0, padding: '8px 10px', display: 'flex', flexDirection: 'column' as const },
   panelTitle: { fontSize: 10.5, fontWeight: 600, letterSpacing: '0.07em', color: C.muted, textTransform: 'uppercase' as const, marginBottom: 6 },
   btn: (color?: string, textColor?: string) => ({
-    background: color || C.primaryBtn, color: textColor || (color ? C.text : C.primaryInk),
-    border: `1px solid ${color ? '#2E3442' : C.primaryBtn}`, borderRadius: 6,
+    background: color || C.primaryBtn,
+    color: textColor || (color === C.accent || color === '#FFFFFF' ? C.text : C.primaryInk),
+    border: `1px solid ${color === C.accent || color === '#FFFFFF' ? '#D5CEC2' : (color || C.primaryBtn)}`,
+    borderRadius: 6,
     padding: '5px 11px', cursor: 'pointer', fontSize: 12, fontWeight: 600,
   }),
-  input: { background: C.input, border: `1px solid ${C.border}`, borderRadius: 6, color: C.text, padding: '7px 10px', fontSize: 13, width: '100%', outline: 'none' },
+  input: { background: C.input, border: '1px solid #D5CEC2', borderRadius: 6, color: C.text, padding: '7px 10px', fontSize: 13, width: '100%', outline: 'none' },
   bubble: (agent: boolean) => ({
-    background: agent ? '#13161C' : '#212733', color: C.text,
+    background: agent ? '#FFFFFF' : '#EAE2D4', color: C.text,
     borderRadius: agent ? '4px 12px 12px 12px' : '12px 4px 12px 12px',
     padding: '8px 11px', maxWidth: '90%', marginBottom: 7, fontSize: 13, lineHeight: 1.48,
     alignSelf: agent ? 'flex-start' : 'flex-end',
-    border: `1px solid ${agent ? C.border : '#343C4E'}`, whiteSpace: 'pre-wrap' as const,
+    border: `1px solid ${agent ? C.border : '#D5C9B6'}`, whiteSpace: 'pre-wrap' as const,
     wordBreak: 'break-word' as const,
   }),
-  tag: (color: string) => ({ background: color + '1A', color, border: `1px solid ${color}40`, borderRadius: 4, padding: '2px 7px', fontSize: 11, fontWeight: 600 }),
-  badge: (color: string, ink = '#ECEFF4') => ({ background: color + '22', color: ink, border: `1px solid ${color}55`, borderRadius: 4, padding: '2px 7px', fontSize: 11, fontWeight: 600, display: 'inline-block' }),
+  tag: (color: string) => ({ background: color + '14', color, border: `1px solid ${color}3D`, borderRadius: 4, padding: '2px 7px', fontSize: 11, fontWeight: 600 }),
+  badge: (color: string, ink?: string) => ({ background: color + '16', color: ink || color, border: `1px solid ${color}45`, borderRadius: 4, padding: '2px 7px', fontSize: 11, fontWeight: 600, display: 'inline-block' }),
 }
 
 // ─── Personas & Quick Utterances ──────────────────────────────────────────────
@@ -56,7 +60,7 @@ const PERSONAS = [
     samples: ['Ride chahiye, ghar se', 'Mandir', 'Metro', 'Metro nahi, Railway Station', 'Auto', 'Haan'],
   },
   {
-    name: 'New Caller', phone: '+919810099999', lang: 'Hindi', color: '#10b981', isNew: true,
+    name: 'New Caller', phone: '+919810099999', lang: 'Hindi', color: C.green, isNew: true,
     samples: ['Sunita', 'Auto book karna hai', 'Mandir', 'Station', 'Car', 'Haan'],
   },
 ]
@@ -218,8 +222,8 @@ function langBadge(lang: string) {
 }
 
 function stateBadge(state: string) {
-  const color = state === 'completed' ? C.green : state.includes('resume') ? C.amber : '#64748B'
-  const ink = state === 'completed' ? '#6EE7B7' : state.includes('resume') ? '#FCD34D' : C.text
+  const color = state === 'completed' ? C.green : state.includes('resume') ? C.amber : '#475569'
+  const ink = state === 'completed' ? '#065F46' : state.includes('resume') ? '#92400E' : C.text
   return <span style={style.badge(color, ink)}>{state}</span>
 }
 
@@ -949,7 +953,7 @@ export default function App() {
         name: smsByPhone[ph].caller_name || 'Caller',
         phone: ph,
         lang: smsByPhone[ph].language?.toUpperCase() || 'SMS',
-        color: '#10b981',
+        color: C.green,
       })
     }
   })
@@ -1041,9 +1045,9 @@ export default function App() {
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           <button
             style={{
-              ...style.btn(showQaTools ? '#262D3B' : '#161920', C.text),
+              ...style.btn(showQaTools ? '#18181B' : '#FFFFFF', showQaTools ? '#FFFFFF' : C.text),
               fontSize: 11,
-              border: `1px solid ${showQaTools ? '#4B5565' : C.border}`,
+              border: `1px solid ${showQaTools ? '#18181B' : '#D5CEC2'}`,
             }}
             onClick={() => setShowQaTools(v => !v)}
           >
@@ -1082,8 +1086,8 @@ export default function App() {
                   <button
                     key={p.phone}
                     style={{
-                      ...style.btn(active ? '#242A36' : '#12151B', active ? C.text : C.muted),
-                      border: `1px solid ${active ? '#525B6E' : C.border}`,
+                      ...style.btn(active ? '#18181B' : '#FFFFFF', active ? '#FFFFFF' : C.text),
+                      border: `1px solid ${active ? '#18181B' : '#DDD5C7'}`,
                       fontSize: 11,
                       padding: '4px 8px',
                     }}
@@ -1120,8 +1124,8 @@ export default function App() {
               {!callActive ? (
                 <button
                   style={{
-                    ...style.btn('#065F46', '#ECFDF5'),
-                    border: `1px solid ${C.green}`,
+                    ...style.btn(C.green, '#FFFFFF'),
+                    border: '1px solid #166534',
                   }}
                   onClick={startCall}
                 >
@@ -1131,8 +1135,8 @@ export default function App() {
                 <>
                   <button
                     style={{
-                      ...style.btn(isListening ? '#78350F' : '#252B37', isListening ? '#FEF3C7' : C.text),
-                      border: `1px solid ${isListening ? C.amber : '#465063'}`,
+                      ...style.btn(isListening ? '#92400E' : C.brand, '#FFFFFF'),
+                      border: `1px solid ${isListening ? '#78350F' : '#9A3412'}`,
                     }}
                     onClick={toggleMic}
                   >
@@ -1150,8 +1154,8 @@ export default function App() {
                   {showQaTools && (
                     <button
                       style={{
-                        ...style.btn('#2D1E0B', '#FCD34D'),
-                        border: `1px solid ${C.amber}66`,
+                        ...style.btn('#FFFFFF', C.text),
+                        border: '1px solid #D5CEC2',
                       }}
                       onClick={sendSilence}
                     >
@@ -1159,7 +1163,7 @@ export default function App() {
                     </button>
                   )}
                   <button
-                    style={{ ...style.btn('#1A1E27', C.text), border: `1px solid ${C.border}` }}
+                    style={{ ...style.btn('#FFFFFF', C.text), border: '1px solid #D5CEC2' }}
                     onClick={sendInterrupt}
                   >
                     Interrupt
@@ -1175,7 +1179,7 @@ export default function App() {
 
             {isListening && (
               <div style={{ marginTop: 6 }}>
-                <div style={{ height: 5, borderRadius: 3, background: C.input, overflow: 'hidden', border: `1px solid ${C.border}` }}>
+                <div style={{ height: 5, borderRadius: 3, background: '#EFEAE0', overflow: 'hidden', border: '1px solid #D5CEC2' }}>
                   <div style={{
                     height: '100%',
                     width: `${Math.round(micLevel * 100)}%`,
@@ -1242,7 +1246,7 @@ export default function App() {
                     {selectedPersona.samples.map((s, idx) => (
                       <button
                         key={idx}
-                        style={{ ...style.btn('#1E232D', C.text), border: `1px solid ${C.border}`, fontSize: 10, padding: '3px 7px' }}
+                        style={{ ...style.btn('#FFFFFF', C.text), border: '1px solid #DDD5C7', fontSize: 10, padding: '3px 7px' }}
                         onClick={() => sendTurnText(s)}
                       >
                         {s}
@@ -1329,9 +1333,9 @@ export default function App() {
                         <span style={{
                           padding: '1px 6px',
                           borderRadius: 4,
-                          border: `1px solid ${idx <= stageIdx ? (done ? C.green : '#4B5565') : C.border}`,
-                          background: idx <= stageIdx ? (done ? '#064E3B' : '#242A36') : C.input,
-                          color: idx <= stageIdx ? '#ECEFF4' : C.muted,
+                          border: `1px solid ${idx <= stageIdx ? (done ? '#A7F3D0' : '#18181B') : '#DDD5C7'}`,
+                          background: idx <= stageIdx ? (done ? '#ECFDF5' : '#EFEAE0') : '#FFFFFF',
+                          color: idx <= stageIdx ? (done ? '#065F46' : '#161618') : C.muted,
                           fontWeight: idx === stageIdx ? 600 : 500,
                         }}>
                           {idx < stageIdx || done ? '✓ ' : ''}{lbl}
@@ -1353,7 +1357,7 @@ export default function App() {
               {displaySmsCallers.map(p => {
                 const callerSms = smsByPhone[p.phone]
                 return (
-                  <div key={p.phone} style={{ minHeight: 0, display: 'flex', flexDirection: 'column' as const, background: C.input, borderRadius: 6, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
+                  <div key={p.phone} style={{ minHeight: 0, display: 'flex', flexDirection: 'column' as const, background: C.subCard, borderRadius: 6, padding: 8, overflow: 'hidden', border: `1px solid ${C.border}` }}>
                     <div style={{ fontSize: 11, fontWeight: 600, color: C.text, marginBottom: 4, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, flexWrap: 'wrap' as const }}>
                       <span>{p.name} ({p.lang})</span>
                       <span className="bolai-tabular" style={{ color: C.muted, fontSize: 10 }}>
@@ -1383,9 +1387,9 @@ export default function App() {
               <div className="bolai-scroll">
                 {receipts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No receipts yet</div>}
                 {receipts.map((r: any, i: number) => (
-                  <div key={i} style={{ background: C.input, borderRadius: 6, padding: 7, marginBottom: 6, fontSize: 11, border: `1px solid ${C.border}` }}>
+                  <div key={i} style={{ background: C.subCard, borderRadius: 6, padding: 7, marginBottom: 6, fontSize: 11, border: `1px solid ${C.border}` }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                      <span style={style.badge(C.green, '#6EE7B7')}>
+                      <span style={style.badge(C.green, '#065F46')}>
                         {r.flow_type}
                       </span>
                       <span style={{ color: C.muted, fontSize: 9.5 }}>{r.caller_name || r.caller_phone} · {r.language?.toUpperCase()}</span>
@@ -1401,7 +1405,7 @@ export default function App() {
               <div className="bolai-scroll">
                 {drafts.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No drafts saved</div>}
                 {drafts.slice(0, 5).map((d: any, i: number) => (
-                  <div key={i} className="bolai-tabular" style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
+                  <div key={i} className="bolai-tabular" style={{ fontSize: 11, background: C.subCard, borderRadius: 6, padding: 6, marginBottom: 6, border: `1px solid ${C.border}` }}>
                     <div style={{ fontWeight: 600, color: C.text }}>{d.full_name}</div>
                     <div style={{ color: C.muted }}>Ref: {d.reference} · {d.status}</div>
                     <div style={{ color: C.muted, fontSize: 10 }}>Card: {d.ration_card_number} · Helpline: {d.helpline}</div>
@@ -1415,7 +1419,7 @@ export default function App() {
               <div className="bolai-scroll">
                 {callbacks.length === 0 && <div style={{ color: C.muted, fontSize: 12 }}>No callbacks</div>}
                 {callbacks.slice(0, 5).map((cb: any, i: number) => (
-                  <div key={i} className="bolai-tabular" style={{ fontSize: 11, background: C.input, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
+                  <div key={i} className="bolai-tabular" style={{ fontSize: 11, background: C.subCard, borderRadius: 6, padding: 6, marginBottom: 4, border: `1px solid ${C.border}` }}>
                     <div style={{ color: C.amber, fontWeight: 600 }}>{cb.caller_name || cb.caller_phone}</div>
                     <div style={{ color: C.muted }}>Step: {cb.pending_step} ({cb.reason})</div>
                     <div style={{ color: C.muted, fontSize: 9 }}>Expires: {new Date(cb.expires_at * 1000).toLocaleTimeString()}</div>
