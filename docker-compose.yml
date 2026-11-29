@@ -19,7 +19,10 @@ services:
       - ENABLE_REAL_SMS=${ENABLE_REAL_SMS:-false}
       - TWILIO_VALIDATE_SIGNATURE=${TWILIO_VALIDATE_SIGNATURE:-false}
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      # Security & greeting flags
       - ADMIN_API_TOKEN=${ADMIN_API_TOKEN:-}
+      - SESSION_TOKEN_SECRET=${SESSION_TOKEN_SECRET:-}
+      - SPEC_STRICT_GREETING=${SPEC_STRICT_GREETING:-false}
     restart: unless-stopped
 
 volumes:

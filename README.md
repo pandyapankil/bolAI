@@ -13,15 +13,38 @@
 Start the entire app with a single command — **no `.env` file and no secret keys required**:
 
 ```bash
-docker compose up --build
+docker compose up
 ```
 
-Open **[http://localhost:3000](http://localhost:3000)**.
+Open **[http://localhost:3000](http://localhost:3000)** (when pulling subsequent code updates, run `docker compose up --build`).
 
 - **Keyless Voice Mode** works out of the box:
   - Deterministic Python dialogue state machine, SQLite persistence, DTMF keypad, and SMS Simulator run locally.
-  - Neural Indic TTS (`edge-tts` for Hindi/Tamil, with Web Speech `speechSynthesis` fallback) and browser Web Speech microphone ASR work without API keys.
+  - Neural Indic TTS (`edge-tts` for Hindi/Tamil, with browser `speechSynthesis` fallback) and browser Web Speech microphone ASR work without API keys.
 - **Optional Cloud Voice Mode (`.env`):** Copy `.env.example` to `.env` and add `GEMINI_API_KEY` (for Gemini audio ASR + Gemini TTS / Live bridge) and/or Twilio credentials for inbound PSTN Media Streams (`/twilio/voice`, `/ws/twilio-stream`).
+
+---
+
+## Environment Variables & API Keys
+
+**Zero environment variables are required to run BolAI locally.** If omitted (no `.env`), every setting falls back safely to keyless browser voice/text mode and simulated SMS/dispatch.
+
+| Variable | Required | Default | Purpose |
+| :--- | :--- | :--- | :--- |
+| `BOLAI_DB_PATH` | No | `/app/data/bolai.db` (Docker) / `data/bolai.db` (local) | SQLite database file path for sessions, receipts, SMS simulator, drafts, and callbacks |
+| `GEMINI_API_KEY` | No | `""` (empty) | Optional Google Gemini API key enabling multimodal audio ASR, Gemini TTS, and Gemini Live voice bridge |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini REST model used for multimodal audio ASR transcription |
+| `GEMINI_TTS_MODEL` | No | `gemini-2.5-flash-preview-tts` | Gemini TTS model used when `GEMINI_API_KEY` is configured (`edge-tts` fallback on error) |
+| `GEMINI_LIVE_MODEL` | No | `models/gemini-2.5-flash-native-audio-preview-12-2025` | Gemini Live bidirectional WebSocket model bridged from Twilio Media Streams |
+| `TWILIO_ACCOUNT_SID` | No | `""` (empty) | Optional Twilio Account SID for inbound PSTN call webhooks (`/twilio/voice`) and optional SMS |
+| `TWILIO_AUTH_TOKEN` | No | `""` (empty) | Optional Twilio Auth Token for request signature verification, stream HMAC tokens, and REST calls |
+| `TWILIO_PHONE_NUMBER` | No | `""` (empty) | Optional Twilio E.164 caller/sender number |
+| `ENABLE_REAL_SMS` | No | `false` | Safety kill-switch: must be explicitly `true` (with Twilio creds) to send real carrier SMS; otherwise all SMS stay in the UI simulator |
+| `TWILIO_VALIDATE_SIGNATURE` | No | `false` | Set `true` behind HTTPS with `PUBLIC_BASE_URL` to enforce Twilio `X-Twilio-Signature` HMAC validation |
+| `PUBLIC_BASE_URL` | No | `""` (empty) | Public `https://` origin (e.g., tunnel/deployment URL) used to build signed `wss://.../ws/twilio-stream` URLs and verify webhooks |
+| `ADMIN_API_TOKEN` | No | `""` (empty) | Optional shared bearer/header token (`X-Admin-Token`) gating `/api/dashboard` (full view) and `/api/reset` when exposed publicly |
+| `SESSION_TOKEN_SECRET` | No | Derived from `ADMIN_API_TOKEN` or random ephemeral key | HMAC-SHA256 secret signing per-call `X-Session-Token` headers so callers can only read their own dashboard data when `ADMIN_API_TOKEN` is set |
+| `SPEC_STRICT_GREETING` | No | `false` | Set `true` to prefix greetings with literal bilingual `"Namaste! வணக்கம்!"` instead of persona-specific opening text |
 
 ---
 
