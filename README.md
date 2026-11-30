@@ -1,5 +1,7 @@
 # BolAI — Native-Language Voice Agent for Keypad-Phone Callers
 
+**Live HTTPS Demo:** [https://bolai-556011687536.asia-south1.run.app](https://bolai-556011687536.asia-south1.run.app)
+
 **BolAI** helps callers without smartphones or internet complete real-world local tasks in **Hindi, Hinglish, and Tamil** over a voice-first workflow:
 
 1. **Ride Booking** (`Auto` / `Car` in Indirapuram fixtures with landmark disambiguation & driver read-back)
@@ -13,10 +15,10 @@
 Start the entire app with a single command — **no `.env` file and no secret keys required**:
 
 ```bash
-docker compose up
+docker compose up --build
 ```
 
-Open **[http://localhost:3000](http://localhost:3000)** (when pulling subsequent code updates, run `docker compose up --build`).
+Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud Run deployment at **[https://bolai-556011687536.asia-south1.run.app](https://bolai-556011687536.asia-south1.run.app)**).
 
 - **Keyless Voice Mode** works out of the box:
   - Deterministic Python dialogue state machine, SQLite persistence, DTMF keypad, and SMS Simulator run locally.
@@ -27,10 +29,11 @@ Open **[http://localhost:3000](http://localhost:3000)** (when pulling subsequent
 
 ## Environment Variables & API Keys
 
-**Zero environment variables are required to run BolAI locally.** If omitted (no `.env`), every setting falls back safely to keyless browser voice/text mode and simulated SMS/dispatch.
+**Zero environment variables are required to run BolAI locally.** If omitted (no `.env`), every setting falls back safely to keyless browser voice/text mode and simulated SMS/dispatch. All 15 keys match [`.env.example`](.env.example):
 
 | Variable | Required | Default | Purpose |
 | :--- | :--- | :--- | :--- |
+| `PORT` | No | `3000` | HTTP server & Docker `HEALTHCHECK` port; dynamically overridden by cloud hosts (e.g., Cloud Run injects `PORT=8080`) |
 | `BOLAI_DB_PATH` | No | `/app/data/bolai.db` (Docker) / `data/bolai.db` (local) | SQLite database file path for sessions, receipts, SMS simulator, drafts, and callbacks |
 | `GEMINI_API_KEY` | No | `""` (empty) | Optional Google Gemini API key enabling multimodal audio ASR, Gemini TTS, and Gemini Live voice bridge |
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini REST model used for multimodal audio ASR transcription |
@@ -89,7 +92,7 @@ bolAI/
 ├── frontend/                    # React + Vite simulator, pipeline stepper, DTMF & dashboard
 ├── tests/                       # Pytest suite (65 tests), acceptance suite (106 assertions), Playwright E2E (35 checks)
 ├── fixtures.json                # Caller personas, landmarks, rides, restaurants, paperwork data
-├── Dockerfile                   # Multi-stage Vite + FastAPI production image
+├── Dockerfile                   # Multi-stage Vite + FastAPI production image (honors PORT, default 3000)
 └── docker-compose.yml           # Single-command startup on port 3000
 ```
 
