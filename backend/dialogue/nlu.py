@@ -396,6 +396,39 @@ _PICKUP_ONLY_MARKERS = (
 )
 
 
+def has_route_pattern(text: str) -> bool:
+    if not text or not text.strip():
+        return False
+    norm = normalize_indic(text).strip()
+    _, replacement = extract_correction_parts(norm)
+    if replacement:
+        return False
+    cleaned = re.sub(r"^\s*from\s+", "", norm, flags=re.IGNORECASE).strip()
+    parts = [p.strip(" ,.;:!?") for p in _ROUTE_SPLIT_RE.split(cleaned) if p.strip(" ,.;:!?")]
+    return len(parts) >= 2
+
+
+def extract_route_partial_landmarks(text: str, resolve_landmark_fn) -> tuple[str | None, str | None]:
+    """Split '<pickup> se <dest>' and resolve whichever side matches a supported landmark."""
+    if not text or not text.strip():
+        return None, None
+    norm = normalize_indic(text).strip()
+    _, replacement = extract_correction_parts(norm)
+    if replacement:
+        return None, None
+    cleaned = re.sub(r"^\s*from\s+", "", norm, flags=re.IGNORECASE).strip()
+    parts = [p.strip(" ,.;:!?") for p in _ROUTE_SPLIT_RE.split(cleaned) if p.strip(" ,.;:!?")]
+    if len(parts) >= 2:
+        for idx in range(len(parts) - 1):
+            left = " ".join(parts[: idx + 1])
+            right = " ".join(parts[idx + 1 :])
+            lm_left = resolve_landmark_fn(left)
+            lm_right = resolve_landmark_fn(right)
+            if lm_left or lm_right:
+                return (lm_left.name if lm_left else None, lm_right.name if lm_right else None)
+    return None, None
+
+
 def extract_route_landmarks(text: str, resolve_landmark_fn) -> tuple[str | None, str | None]:
     """
     Extract (pickup_name, destination_name) from natural single-turn route utterances:

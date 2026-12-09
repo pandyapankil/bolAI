@@ -109,6 +109,21 @@ def ride_offer_landmarks(landmarks: list[str], lang: str) -> str:
     return f"In mein se kaunsa landmark paas hai?\n{opts}"
 
 
+def ride_out_of_area(lang: str, asking_for: str = "pickup") -> str:
+    """Honest Indirapuram boundary reply when caller names an unsupported city/route."""
+    if lang == "ta":
+        if asking_for == "destination":
+            return "இந்த டெமோ இந்திராபுரத்திற்கு மட்டுமே.\nமந்திர், மெட்ரோ, அல்லது ரயில் நிலையம் — எங்கே போக வேண்டும்?"
+        return "இந்த டெமோ இந்திராபுரத்திற்கு மட்டுமே.\nமந்திர், மெட்ரோ, அல்லது ரயில் நிலையம் — எங்கிருந்து ஏற வேண்டும்?"
+    if lang == "hinglish":
+        if asking_for == "destination":
+            return "Abhi demo Indirapuram ke liye hai.\nMandir, Metro, ya Railway Station — kahan jaana hai?"
+        return "Abhi demo Indirapuram ke liye hai.\nMandir, Metro, ya Railway Station — kahan se ride chahiye?"
+    if asking_for == "destination":
+        return "Abhi demo sirf Indirapuram ke liye hai.\nMandir, Metro, ya Railway Station — kahan jaana chahte hain?"
+    return "Abhi demo sirf Indirapuram ke liye hai.\nMandir, Metro, ya Railway Station — kahan se sawaar honge?"
+
+
 def ride_ask_destination(lang: str) -> str:
     if lang == "ta":
         return "சரி. எங்கே போக வேண்டும்?"

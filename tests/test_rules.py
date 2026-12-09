@@ -191,6 +191,8 @@ def test_all_templates_15_word_and_single_question_limits():
             T.service_obscured_retry(lang),
             T.confidence_retry_choices(T.service_choice_labels(lang), lang),
             T.ride_ask_pickup(lang),
+            T.ride_out_of_area(lang, "pickup"),
+            T.ride_out_of_area(lang, "destination"),
             T.ride_ask_pickup_landmark(lang),
             T.ride_obscured_retry(lang),
             T.ride_offer_landmarks(["Sai Baba Mandir", "Sharma ji ki Dukaan"], lang),
@@ -573,6 +575,8 @@ def test_tamil_templates_have_clean_tamil_text():
         T.ask_service("ta"),
         T.ride_confirm_read_back("Sai Baba Mandir", "Railway Station", "auto", 80, "ta"),
         T.service_obscured_retry("ta"),
+        T.ride_out_of_area("ta", "pickup"),
+        T.ride_out_of_area("ta", "destination"),
         T.ride_booked("Suresh", "HR26 TK 4371", 6, "ta", fare=80),
         T.food_ask_area("ta"),
         T.food_confirm_read_back("Sharmaji Ka Dhaba", [("thali", 120)], "Sai Baba Mandir", 120, 30, "ta"),
@@ -702,3 +706,52 @@ def test_second_miss_numbered_choice_selects_service():
     r3 = engine.process_turn(s, "1", confidence=1.0)
     assert s.active_flow == "ride_flow"
     assert "pickup" in r3.reply.lower()
+
+def test_silence_reset_after_valid_turn_only_two_consecutive_end_call():
+    from backend import db, session_manager as sm
+
+    db.init_db()
+    db.reset_demo_data()
+    session, _, _ = sm.get_or_start_session("+919810000003")
+
+    # 1st silence -> reprompt, call stays active
+    s1 = sm.process_silence(session.session_id)
+    assert s1 is not None and s1.call_ended is False
+    assert session.silence_timeout_count == 1
+
+    # Valid turn resets silence count back to 0
+    t_ride = sm.process_turn(session.session_id, "Auto book karna hai", confidence=0.95)
+    assert t_ride is not None and t_ride.call_ended is False
+    assert session.silence_timeout_count == 0
+
+    # Next silence is 1st consecutive unanswered prompt again -> must NOT end call
+    s2 = sm.process_silence(session.session_id)
+    assert s2 is not None and s2.call_ended is False
+    assert session.silence_timeout_count == 1
+    assert db.get_callback_records() == []
+
+    # 2nd consecutive silence -> ends call & creates callback
+    s3 = sm.process_silence(session.session_id)
+    assert s3 is not None and s3.call_ended is True
+    assert s3.callback_record is not None
+    assert len(db.get_callback_records()) == 1
+
+
+def test_out_of_area_route_jaipur_explains_indirapuram_boundary_and_completes_valid_followup():
+    engine = DialogueEngine()
+    s = engine.start_call("+919810000003").session
+
+    # "Jaipur railway station se Hawa Mahal jaana hai" must NOT match local Railway Station
+    r1 = engine.process_turn(s, "Jaipur railway station se Hawa Mahal jaana hai", confidence=0.95)
+    assert s.active_flow == "ride_flow"
+    assert s.pickup is None and s.destination is None
+    assert "indirapuram" in r1.reply.lower()
+    assert r1.guardrail and r1.guardrail["kind"] == "out_of_area_guard"
+
+    # Follow up with valid Indirapuram route completes cleanly
+    r2 = engine.process_turn(s, "Mandir", confidence=0.95)
+    assert s.pickup == "Sai Baba Mandir"
+    assert s.sub_step == "ask_destination"
+    r3 = engine.process_turn(s, "Railway Station", confidence=0.95)
+    assert s.destination == "Railway Station"
+    assert "Auto" in r3.reply

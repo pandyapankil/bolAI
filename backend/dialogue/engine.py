@@ -12,7 +12,7 @@ from .models import DialogueSession, DialogueState
 from .fixtures_loader import (
     LANDMARKS, RIDES, RESTAURANTS, DRIVER, PAPERWORK, PAPERWORK_FIELDS,
     PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL,
-    resolve_landmark, ambiguous_landmarks, is_vague_pickup,
+    resolve_landmark, ambiguous_landmarks, is_vague_pickup, has_external_place,
     resolve_restaurant, resolve_ride,
     find_caller_by_phone, find_caller_by_name, normalize_phone,
 )
@@ -103,6 +103,9 @@ class DialogueEngine:
                      is_obscured: bool = False) -> TurnResult:
         """Main dispatcher for every caller utterance."""
         session.touch()
+        if text and text.strip():
+            # Only two consecutive unanswered silences may end the call.
+            session.silence_timeout_count = 0
 
         if confidence is None:
             confidence = nlu.compute_confidence(text, is_obscured=is_obscured)
@@ -612,6 +615,41 @@ class DialogueEngine:
                 if ride_opt:
                     session.ride_type = ride_opt.type
 
+            if text and (has_external_place(text) or (nlu.has_route_pattern(text) and not (route_pickup and route_dest))):
+                part_pickup, part_dest = nlu.extract_route_partial_landmarks(text, resolve_landmark)
+                if part_pickup and not part_dest:
+                    session.pickup = part_pickup
+                    session.sub_step = "ask_destination"
+                    return self._reply_turn(
+                        T.ride_out_of_area(lang, "destination"),
+                        session,
+                        guardrail={
+                            "kind": "out_of_area_guard",
+                            "label": "Indirapuram Scope Guard",
+                            "detail": f"Pickup set ({part_pickup}); destination outside Indirapuram fixtures",
+                        },
+                    )
+                if part_dest and not part_pickup:
+                    session.destination = part_dest
+                    return self._reply_turn(
+                        T.ride_out_of_area(lang, "pickup"),
+                        session,
+                        guardrail={
+                            "kind": "out_of_area_guard",
+                            "label": "Indirapuram Scope Guard",
+                            "detail": f"Destination set ({part_dest}); pickup outside Indirapuram fixtures",
+                        },
+                    )
+                return self._reply_turn(
+                    T.ride_out_of_area(lang, "pickup"),
+                    session,
+                    guardrail={
+                        "kind": "out_of_area_guard",
+                        "label": "Indirapuram Scope Guard",
+                        "detail": "Requested route outside Indirapuram fixtures",
+                    },
+                )
+
             if text and is_vague_pickup(text):
                 session.slot_retry_counts["pickup"] = 1
                 return self._reply_turn(T.ride_ask_pickup_landmark(lang), session)
@@ -825,6 +863,17 @@ class DialogueEngine:
             session.sub_step = "ask_destination"
             return self._reply_turn(T.ride_ask_destination(lang), session)
 
+        if has_external_place(text) or nlu.has_route_pattern(text):
+            return self._reply_turn(
+                T.ride_out_of_area(lang, "pickup"),
+                session,
+                guardrail={
+                    "kind": "out_of_area_guard",
+                    "label": "Indirapuram Scope Guard",
+                    "detail": "Requested pickup outside Indirapuram fixtures",
+                },
+            )
+
         session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
         if session.slot_retry_counts["pickup"] >= 2:
             landmark_names = [lm.name for lm in LANDMARKS[:2]]
@@ -890,6 +939,17 @@ class DialogueEngine:
             session.pending_choices = []
             session.slot_retry_counts["destination"] = 0
             return self._ride_offer_vehicles(session)
+
+        if has_external_place(text) or nlu.has_route_pattern(text):
+            return self._reply_turn(
+                T.ride_out_of_area(lang, "destination"),
+                session,
+                guardrail={
+                    "kind": "out_of_area_guard",
+                    "label": "Indirapuram Scope Guard",
+                    "detail": "Requested destination outside Indirapuram fixtures",
+                },
+            )
 
         session.slot_retry_counts["destination"] = session.slot_retry_counts.get("destination", 0) + 1
         if session.slot_retry_counts["destination"] >= 2:

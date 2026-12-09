@@ -289,6 +289,7 @@ export default function App() {
   const sessionLangRef = useRef<string>('hi')
   const handsFreeMicRef = useRef<boolean>(false)
   const autoSilenceEnabledRef = useRef<boolean>(true)
+  const isSpeakingRef = useRef<boolean>(false)
   const isListeningRef = useRef<boolean>(false)
   const isTranscribingRef = useRef<boolean>(false)
   const sendTurnRef = useRef<(
@@ -298,12 +299,13 @@ export default function App() {
     timing?: { endOfSpeechAt: number; audioSubmittedAt: number; transcriptReceivedAt: number },
   ) => Promise<void>>(async () => {})
   const triggerSilenceRef = useRef<() => Promise<void>>(async () => {})
-  const startListeningRef = useRef<() => Promise<void>>(async () => {})
+  const startListeningRef = useRef<(autoOpened?: boolean) => Promise<void>>(async () => {})
 
   sessionIdRef.current = sessionId
   sessionLangRef.current = session?.language || 'hi'
   handsFreeMicRef.current = handsFreeMic
   autoSilenceEnabledRef.current = autoSilenceEnabled
+  isSpeakingRef.current = isSpeaking
   isListeningRef.current = isListening
   isTranscribingRef.current = isTranscribing
 
@@ -354,6 +356,10 @@ export default function App() {
       setSilenceCountdownMs(rem)
     }, 100)
     silenceTimerRef.current = window.setTimeout(() => {
+      if (vadHasSpokenRef.current || isTranscribingRef.current || isSpeakingRef.current || !sessionIdRef.current) {
+        clearSilenceCountdown()
+        return
+      }
       clearSilenceCountdown()
       triggerSilenceRef.current()
     }, 5000)
@@ -438,7 +444,9 @@ export default function App() {
       if (myGen !== speechGenRef.current) return
       setIsSpeaking(false)
       if (callEnded || !sessionIdRef.current) return
-      if (autoSilenceEnabledRef.current) startSilenceCountdown()
+      if (!handsFreeMicRef.current && autoSilenceEnabledRef.current) {
+        startSilenceCountdown()
+      }
       if (handsFreeMicRef.current) {
         clearAutoListenTimer()
         autoListenTimerRef.current = window.setTimeout(() => {
@@ -450,7 +458,7 @@ export default function App() {
             !isListeningRef.current &&
             !isTranscribingRef.current
           ) {
-            startListeningRef.current()
+            startListeningRef.current(true)
           }
         }, AUTO_LISTEN_ECHO_GUARD_MS)
       }
@@ -653,6 +661,7 @@ export default function App() {
     if (sessionIdRef.current !== sid) return
     const turnRespAt = performance.now()
     setSession(r.session)
+    setSilenceCount(r.session.silence_timeout_count ?? 0)
     if (r.guardrail) setLastGuardrail(r.guardrail)
     else if (r.receipt) setLastGuardrail(null)
     addMsg('agent', r.reply)
@@ -689,7 +698,7 @@ export default function App() {
     stopCaptureNow()
     const r = await api.sendSilence(sid)
     if (sessionIdRef.current !== sid) return
-    setSilenceCount(c => c + 1)
+    setSilenceCount(r.session.silence_timeout_count ?? 0)
     addMsg('agent', `[5s SILENCE] ${r.reply}`)
     setSession(r.session)
     speakReply(r.reply, r.session.language, r.call_ended)
@@ -718,11 +727,12 @@ export default function App() {
   }
 
   // Real microphone voice capture (Web Speech API zero-key primary + Gemini MediaRecorder with VAD auto-stop)
-  const startListening = useCallback(async () => {
+  const startListening = useCallback(async (autoOpened = false) => {
     if (!sessionIdRef.current || isListeningRef.current || isTranscribingRef.current) return
     setVoiceError(null)
     setAsrFallbackOffer(false)
     clearAutoListenTimer()
+    clearSilenceCountdown()
 
     // Barge-in immediately if agent is speaking when caller starts speaking/listening
     if (isSpeaking) {
@@ -743,6 +753,7 @@ export default function App() {
       rec.continuous = false
 
       let srSpeechEndedAt = 0
+      let srSubmittedTurn = false
       rec.onspeechstart = () => {
         srSpeechEndedAt = 0
         clearSilenceCountdown()
@@ -772,6 +783,7 @@ export default function App() {
         }
         setInterimText(interim)
         if (finalTx.trim()) {
+          srSubmittedTurn = true
           const transcriptAt = performance.now()
           const endAt = srSpeechEndedAt || transcriptAt
           setInterimText('')
@@ -802,11 +814,17 @@ export default function App() {
         if (myCaptureGen === captureGenRef.current) {
           setIsListening(false)
           setVadSpeechDetected(false)
+          if (!srSubmittedTurn && autoSilenceEnabledRef.current && sessionIdRef.current && !isSpeakingRef.current) {
+            startSilenceCountdown()
+          }
         }
       }
       recognitionRef.current = rec
       setIsListening(true)
       rec.start()
+      if (autoOpened && autoSilenceEnabledRef.current) {
+        startSilenceCountdown()
+      }
       return
     }
 
@@ -878,7 +896,7 @@ export default function App() {
               return
             }
 
-            const threshold = Math.max(0.018, noiseFloor * 2.5)
+            const threshold = Math.max(0.012, noiseFloor * 2.2)
             if (rms >= threshold) {
               if (!vadHasSpokenRef.current) {
                 vadHasSpokenRef.current = true
@@ -927,11 +945,22 @@ export default function App() {
         const shouldTranscribe = hadVadSpeech || manualMicStopRef.current
         vadHasSpokenRef.current = false
         manualMicStopRef.current = false
-        if (!shouldTranscribe) return
+        if (!shouldTranscribe) {
+          if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid && !isSpeakingRef.current) {
+            startSilenceCountdown()
+          }
+          return
+        }
 
         const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
-        if (blob.size === 0) return
+        if (blob.size === 0) {
+          if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid && !isSpeakingRef.current) {
+            startSilenceCountdown()
+          }
+          return
+        }
 
+        clearSilenceCountdown()
         const audioSubmittedAt = performance.now()
         const endOfSpeechAt = hadVadSpeech && lastSpeechAtRef.current > 0
           ? Math.min(audioSubmittedAt, lastSpeechAtRef.current)
@@ -951,7 +980,9 @@ export default function App() {
               transcriptReceivedAt,
             })
           } else if (handsFreeMicRef.current && sessionIdRef.current === activeSid) {
-            startListeningRef.current()
+            startListeningRef.current(true)
+          } else if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid) {
+            startSilenceCountdown()
           }
         } catch {
           if (myCaptureGen !== captureGenRef.current || ctrl.signal.aborted) return
@@ -973,6 +1004,9 @@ export default function App() {
       mediaRecorderRef.current = mr
       setIsListening(true)
       mr.start()
+      if (autoOpened && autoSilenceEnabledRef.current) {
+        startSilenceCountdown()
+      }
     } catch {
       stopVadMonitor()
       setHandsFreeMic(false)

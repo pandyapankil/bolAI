@@ -92,15 +92,36 @@ class Landmark:
 LANDMARKS: list[Landmark] = [Landmark(d) for d in _DATA["landmarks"]]
 
 
+EXTERNAL_PLACES = {
+    "jaipur", "jodhpur", "udaipur", "agra", "delhi", "mumbai", "pune",
+    "bangalore", "bengaluru", "chennai", "hyderabad", "kolkata", "lucknow",
+    "chandigarh", "noida", "gurgaon", "gurugram", "faridabad", "varanasi",
+    "patna", "bhopal", "indore", "ahmedabad", "surat",
+    "जयपुर", "दिल्ली", "मुंबई", "नोएडा", "गुड़गांव",
+    "ஜெய்ப்பூர்", "டெல்லி", "மும்பை", "சென்னை", "மதுரை",
+}
+
+EXTERNAL_PLACE_PHRASES = ("new delhi", "hawa mahal", "taj mahal", "india gate", "हवा महल", "ஹவா மஹால்")
+
+
+def has_external_place(text: str) -> bool:
+    low = nlu.normalize_indic(text).lower()
+    tokens = nlu._tokenise(low)
+    return bool(tokens & EXTERNAL_PLACES) or any(p in low for p in EXTERNAL_PLACE_PHRASES)
+
+
 def resolve_landmark(text: str) -> Optional[Landmark]:
     """
     Return the best-match landmark or None if score < 0.5.
     If text is a correction ('Metro nahi, Railway Station'), resolve the replacement part first.
+    Never silently alias external-city places (e.g. 'Jaipur railway station') to Indirapuram fixtures.
     """
     if not text or not text.strip():
         return None
     _, replacement = nlu.extract_correction_parts(text)
     target = replacement or text
+    if has_external_place(target):
+        return None
     scored = [(lm, lm.match_score(target)) for lm in LANDMARKS]
     best = max(scored, key=lambda x: x[1])
     if best[1] >= 0.5:
@@ -114,6 +135,8 @@ def resolve_landmark(text: str) -> Optional[Landmark]:
 
 def ambiguous_landmarks(text: str) -> list[Landmark]:
     """Return all landmarks that have score >= 0.5 (for ambiguity detection)."""
+    if has_external_place(text):
+        return []
     return [lm for lm in LANDMARKS if lm.match_score(text) >= 0.5]
 
 
