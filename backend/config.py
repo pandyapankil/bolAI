@@ -41,7 +41,7 @@ GEMINI_LIVE_MODEL: str = _env("GEMINI_LIVE_MODEL", "models/gemini-2.5-flash-nati
 # Setting a project opts browser TTS / ASR into Vertex AI using Application Default Credentials.
 VERTEX_TTS_PROJECT: str = _env("VERTEX_TTS_PROJECT")
 VERTEX_TTS_LOCATION: str = _env("VERTEX_TTS_LOCATION", "global")
-VERTEX_TTS_MODEL: str = _env("VERTEX_TTS_MODEL", "gemini-2.5-flash-tts")
+VERTEX_TTS_MODEL: str = _env("VERTEX_TTS_MODEL", "gemini-3.8-flash-tts")
 VERTEX_ASR_PROJECT: str = _env("VERTEX_ASR_PROJECT")
 VERTEX_ASR_LOCATION: str = _env("VERTEX_ASR_LOCATION", VERTEX_TTS_LOCATION)
 VERTEX_ASR_MODEL: str = _env("VERTEX_ASR_MODEL", GEMINI_MODEL)

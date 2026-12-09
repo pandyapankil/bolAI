@@ -13,6 +13,7 @@ from .fixtures_loader import (
     LANDMARKS, RIDES, RESTAURANTS, DRIVER, PAPERWORK, PAPERWORK_FIELDS,
     PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL,
     resolve_landmark, ambiguous_landmarks, is_vague_pickup, has_external_place,
+    inspect_landmark_candidate, is_home_pickup, is_local_confirmation, is_external_confirmation,
     resolve_restaurant, resolve_ride,
     find_caller_by_phone, find_caller_by_name, normalize_phone,
 )
@@ -615,44 +616,80 @@ class DialogueEngine:
                 if ride_opt:
                     session.ride_type = ride_opt.type
 
-            if text and (has_external_place(text) or (nlu.has_route_pattern(text) and not (route_pickup and route_dest))):
-                part_pickup, part_dest = nlu.extract_route_partial_landmarks(text, resolve_landmark)
-                if part_pickup and not part_dest:
-                    session.pickup = part_pickup
+            route_info = (
+                nlu.extract_route_analysis(
+                    text,
+                    inspect_landmark_candidate,
+                    is_vague_pickup,
+                    has_external_place,
+                    is_home_pickup,
+                )
+                if text
+                else None
+            )
+            if route_info:
+                if route_info["pickup"]:
+                    session.pickup = route_info["pickup"]
+                if route_info["destination"]:
+                    session.destination = route_info["destination"]
+                if ride_opt:
+                    session.ride_type = ride_opt.type
+
+                if route_info["pickup_external"] or route_info["dest_external"]:
+                    asking_for = "destination" if (session.pickup and not session.destination) else "pickup"
+                    session.sub_step = "ask_destination" if asking_for == "destination" else "ask_pickup"
+                    return self._reply_turn(
+                        T.ride_out_of_area(lang, asking_for),
+                        session,
+                        guardrail={
+                            "kind": "out_of_area_guard",
+                            "label": "Indirapuram Scope Guard",
+                            "detail": "Requested external place outside Indirapuram fixtures",
+                        },
+                    )
+
+                qual_name = route_info["pickup_qualified"] or route_info["dest_qualified"]
+                if qual_name:
+                    qual_slot = "pickup" if route_info["pickup_qualified"] else "destination"
+                    session.pending_local_landmark = qual_name
+                    session.pending_local_slot = qual_slot
+                    session.sub_step = "ask_destination" if qual_slot == "destination" else "ask_pickup"
+                    return self._reply_turn(T.ride_confirm_local_landmark(qual_name, lang), session)
+
+                if route_info["pickup_vague"]:
+                    session.sub_step = "ask_pickup"
+                    session.slot_retry_counts["pickup"] = 1
+                    return self._reply_turn(
+                        T.ride_ask_pickup_landmark(lang, is_home=route_info["pickup_home"]),
+                        session,
+                    )
+
+                if session.destination and not session.pickup:
+                    session.sub_step = "ask_pickup"
+                    return self._reply_turn(T.ride_ask_pickup_landmark(lang), session)
+                if session.pickup and not session.destination:
                     session.sub_step = "ask_destination"
-                    return self._reply_turn(
-                        T.ride_out_of_area(lang, "destination"),
-                        session,
-                        guardrail={
-                            "kind": "out_of_area_guard",
-                            "label": "Indirapuram Scope Guard",
-                            "detail": f"Pickup set ({part_pickup}); destination outside Indirapuram fixtures",
-                        },
-                    )
-                if part_dest and not part_pickup:
-                    session.destination = part_dest
-                    return self._reply_turn(
-                        T.ride_out_of_area(lang, "pickup"),
-                        session,
-                        guardrail={
-                            "kind": "out_of_area_guard",
-                            "label": "Indirapuram Scope Guard",
-                            "detail": f"Destination set ({part_dest}); pickup outside Indirapuram fixtures",
-                        },
-                    )
+                    return self._reply_turn(T.ride_ask_destination(lang), session)
+                session.sub_step = "ask_pickup"
+                return self._reply_turn(T.ride_ask_pickup_landmark(lang), session)
+
+            if text and is_vague_pickup(text):
+                session.slot_retry_counts["pickup"] = 1
+                return self._reply_turn(
+                    T.ride_ask_pickup_landmark(lang, is_home=is_home_pickup(text)),
+                    session,
+                )
+
+            if text and has_external_place(text):
                 return self._reply_turn(
                     T.ride_out_of_area(lang, "pickup"),
                     session,
                     guardrail={
                         "kind": "out_of_area_guard",
                         "label": "Indirapuram Scope Guard",
-                        "detail": "Requested route outside Indirapuram fixtures",
+                        "detail": "Requested external place outside Indirapuram fixtures",
                     },
                 )
-
-            if text and is_vague_pickup(text):
-                session.slot_retry_counts["pickup"] = 1
-                return self._reply_turn(T.ride_ask_pickup_landmark(lang), session)
 
             if route_dest and not route_pickup:
                 return self._reply_turn(
@@ -665,8 +702,16 @@ class DialogueEngine:
                     },
                 )
 
-            lm = resolve_landmark(text) if text else None
-            if lm and not any(w in text.lower() for w in ("jaana", "jana", "to ", "जाना", "போக")):
+            lm, qual = inspect_landmark_candidate(text) if text else (None, None)
+            dest_cued = bool(text and any(w in text.lower() for w in ("jaana", "jana", "to ", "जाना", "போக")))
+            if qual:
+                slot = "destination" if dest_cued else "pickup"
+                session.pending_local_landmark = qual
+                session.pending_local_slot = slot
+                session.sub_step = "ask_destination" if slot == "destination" else "ask_pickup"
+                return self._reply_turn(T.ride_confirm_local_landmark(qual, lang), session)
+
+            if lm and not dest_cued:
                 session.pickup = lm.name
                 session.sub_step = "ask_destination"
                 return self._reply_turn(T.ride_ask_destination(lang), session)
@@ -780,6 +825,33 @@ class DialogueEngine:
         lang = session.language
         low_conf = confidence < 0.7 or is_obscured
 
+        if session.pending_local_slot == "pickup" and session.pending_local_landmark and not low_conf:
+            cand = session.pending_local_landmark
+            session.pending_local_landmark = None
+            session.pending_local_slot = None
+            if is_external_confirmation(text):
+                return self._reply_turn(
+                    T.ride_out_of_area(lang, "pickup"),
+                    session,
+                    guardrail={
+                        "kind": "out_of_area_guard",
+                        "label": "Indirapuram Scope Guard",
+                        "detail": "Caller confirmed place is outside Indirapuram",
+                    },
+                )
+            if is_local_confirmation(text):
+                session.pickup = cand
+                session.pending_slot = None
+                session.pending_choices = []
+                session.obscured_pickup_count = 0
+                session.slot_retry_counts["pickup"] = 0
+                if session.destination and session.ride_type:
+                    return self._ride_read_back(session)
+                if session.destination:
+                    return self._ride_offer_vehicles(session)
+                session.sub_step = "ask_destination"
+                return self._reply_turn(T.ride_ask_destination(lang), session)
+
         if session.pending_slot == "pickup_choice" and not low_conf:
             choices = session.pending_choices or LANDMARKS[:2]
             numbered_idx = nlu.parse_numbered_choice(text, choices)
@@ -809,6 +881,35 @@ class DialogueEngine:
                 session.pending_slot = "pickup_choice"
             return self._reply_turn(reply, session)
 
+        route_info = nlu.extract_route_analysis(
+            text, inspect_landmark_candidate, is_vague_pickup, has_external_place, is_home_pickup
+        )
+        if route_info and not (route_info["pickup"] and route_info["destination"]):
+            if route_info["destination"]:
+                session.destination = route_info["destination"]
+            if route_info["pickup_external"] or route_info["dest_external"]:
+                return self._reply_turn(
+                    T.ride_out_of_area(lang, "pickup"),
+                    session,
+                    guardrail={
+                        "kind": "out_of_area_guard",
+                        "label": "Indirapuram Scope Guard",
+                        "detail": "Requested external place outside Indirapuram fixtures",
+                    },
+                )
+            qual_name = route_info["pickup_qualified"] or route_info["dest_qualified"]
+            if qual_name:
+                qual_slot = "pickup" if route_info["pickup_qualified"] else "destination"
+                session.pending_local_landmark = qual_name
+                session.pending_local_slot = qual_slot
+                return self._reply_turn(T.ride_confirm_local_landmark(qual_name, lang), session)
+            if route_info["pickup_vague"]:
+                session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
+                return self._reply_turn(
+                    T.ride_ask_pickup_landmark(lang, is_home=route_info["pickup_home"]),
+                    session,
+                )
+
         if is_vague_pickup(text):
             session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
             if session.slot_retry_counts["pickup"] >= 2:
@@ -817,7 +918,7 @@ class DialogueEngine:
                 session.pending_choices = LANDMARKS[:2]
                 session.pending_slot = "pickup_choice"
             else:
-                reply = T.ride_ask_pickup_landmark(lang)
+                reply = T.ride_ask_pickup_landmark(lang, is_home=is_home_pickup(text))
             return self._reply_turn(reply, session)
 
         matches = ambiguous_landmarks(text)
@@ -849,7 +950,7 @@ class DialogueEngine:
             }
             return tr
 
-        lm = resolve_landmark(text)
+        lm, qual = inspect_landmark_candidate(text)
         if lm:
             session.pickup = lm.name
             session.pending_slot = None
@@ -863,7 +964,12 @@ class DialogueEngine:
             session.sub_step = "ask_destination"
             return self._reply_turn(T.ride_ask_destination(lang), session)
 
-        if has_external_place(text) or nlu.has_route_pattern(text):
+        if qual:
+            session.pending_local_landmark = qual
+            session.pending_local_slot = "pickup"
+            return self._reply_turn(T.ride_confirm_local_landmark(qual, lang), session)
+
+        if has_external_place(text):
             return self._reply_turn(
                 T.ride_out_of_area(lang, "pickup"),
                 session,
@@ -888,6 +994,32 @@ class DialogueEngine:
                                  confidence: float, is_obscured: bool = False) -> TurnResult:
         lang = session.language
         low_conf = confidence < 0.7 or is_obscured
+
+        if session.pending_local_slot == "destination" and session.pending_local_landmark and not low_conf:
+            cand = session.pending_local_landmark
+            session.pending_local_landmark = None
+            session.pending_local_slot = None
+            if is_external_confirmation(text):
+                return self._reply_turn(
+                    T.ride_out_of_area(lang, "destination"),
+                    session,
+                    guardrail={
+                        "kind": "out_of_area_guard",
+                        "label": "Indirapuram Scope Guard",
+                        "detail": "Caller confirmed place is outside Indirapuram",
+                    },
+                )
+            if is_local_confirmation(text):
+                session.destination = cand
+                session.pending_slot = None
+                session.pending_choices = []
+                session.slot_retry_counts["destination"] = 0
+                if not session.pickup:
+                    session.sub_step = "ask_pickup"
+                    return self._reply_turn(T.ride_ask_pickup(lang), session)
+                if session.ride_type:
+                    return self._ride_read_back(session)
+                return self._ride_offer_vehicles(session)
 
         if session.pending_slot == "dest_choice" and not low_conf:
             choices = session.pending_choices or LANDMARKS[:3]
@@ -932,15 +1064,25 @@ class DialogueEngine:
             session.pending_slot = "dest_choice"
             return self._reply_turn(reply, session)
 
-        lm = resolve_landmark(text)
+        lm, qual = inspect_landmark_candidate(text)
         if lm:
             session.destination = lm.name
             session.pending_slot = None
             session.pending_choices = []
             session.slot_retry_counts["destination"] = 0
+            if not session.pickup:
+                session.sub_step = "ask_pickup"
+                return self._reply_turn(T.ride_ask_pickup(lang), session)
+            if session.ride_type:
+                return self._ride_read_back(session)
             return self._ride_offer_vehicles(session)
 
-        if has_external_place(text) or nlu.has_route_pattern(text):
+        if qual:
+            session.pending_local_landmark = qual
+            session.pending_local_slot = "destination"
+            return self._reply_turn(T.ride_confirm_local_landmark(qual, lang), session)
+
+        if has_external_place(text):
             return self._reply_turn(
                 T.ride_out_of_area(lang, "destination"),
                 session,

@@ -194,6 +194,8 @@ def test_all_templates_15_word_and_single_question_limits():
             T.ride_out_of_area(lang, "pickup"),
             T.ride_out_of_area(lang, "destination"),
             T.ride_ask_pickup_landmark(lang),
+            T.ride_ask_pickup_landmark(lang, is_home=True),
+            T.ride_confirm_local_landmark("Railway Station", lang),
             T.ride_obscured_retry(lang),
             T.ride_offer_landmarks(["Sai Baba Mandir", "Sharma ji ki Dukaan"], lang),
             T.ride_ask_destination(lang),
@@ -575,6 +577,8 @@ def test_tamil_templates_have_clean_tamil_text():
         T.ask_service("ta"),
         T.ride_confirm_read_back("Sai Baba Mandir", "Railway Station", "auto", 80, "ta"),
         T.service_obscured_retry("ta"),
+        T.ride_ask_pickup_landmark("ta", is_home=True),
+        T.ride_confirm_local_landmark("ரயில் நிலையம்", "ta"),
         T.ride_out_of_area("ta", "pickup"),
         T.ride_out_of_area("ta", "destination"),
         T.ride_booked("Suresh", "HR26 TK 4371", 6, "ta", fare=80),
@@ -755,3 +759,51 @@ def test_out_of_area_route_jaipur_explains_indirapuram_boundary_and_completes_va
     r3 = engine.process_turn(s, "Railway Station", confidence=0.95)
     assert s.destination == "Railway Station"
     assert "Auto" in r3.reply
+
+
+def test_unfamiliar_city_qualifier_patiala_leaves_pickup_unresolved_and_confirms_local_or_external():
+    engine = DialogueEngine()
+
+    # Branch A: Caller says "Patiala railway station se Mandir jaana hai" -> saves Mandir, leaves pickup None, no fare yet
+    s1 = engine.start_call("+919810000003").session
+    r1 = engine.process_turn(s1, "Patiala railway station se Mandir jaana hai", confidence=0.95)
+    assert s1.active_flow == "ride_flow"
+    assert s1.pickup is None
+    assert s1.destination == "Sai Baba Mandir"
+    assert "Indirapuram waala Railway Station, ya kisi aur shehar ka?" in r1.reply
+    assert "80" not in r1.reply and "Auto" not in r1.reply
+
+    # Clarifying "Indirapuram waala" commits pickup = Railway Station and quotes vehicles
+    r2 = engine.process_turn(s1, "Indirapuram waala", confidence=0.95)
+    assert s1.pickup == "Railway Station"
+    assert s1.destination == "Sai Baba Mandir"
+    assert "Auto" in r2.reply and "80" in r2.reply
+
+    # Branch B: Clarifying "Kisi aur shehar ka" keeps pickup None and shows Indirapuram scope guard
+    s2 = engine.start_call("+919810000003").session
+    engine.process_turn(s2, "Patiala railway station se Mandir jaana hai", confidence=0.95)
+    r_ext = engine.process_turn(s2, "Kisi aur shehar ka", confidence=0.95)
+    assert s2.pickup is None
+    assert s2.destination == "Sai Baba Mandir"
+    assert "indirapuram" in r_ext.reply.lower()
+    assert r_ext.guardrail and r_ext.guardrail["kind"] == "out_of_area_guard"
+    assert "80" not in r_ext.reply
+
+
+def test_vague_home_pickup_with_destination_keeps_destination_and_asks_landmark_not_out_of_area():
+    engine = DialogueEngine()
+    s = engine.start_call("+919810000003").session
+
+    r1 = engine.process_turn(s, "Ghar se Mandir jaana hai", confidence=0.95)
+    assert s.active_flow == "ride_flow"
+    assert s.pickup is None
+    assert s.destination == "Sai Baba Mandir"
+    assert "Aapke ghar ke paas kaunsa landmark hai?" in r1.reply
+    assert "demo indirapuram ke liye hai" not in r1.reply.lower()
+    assert r1.guardrail is None
+
+    # Supplying local pickup completes route cleanly
+    r2 = engine.process_turn(s, "Metro", confidence=0.95)
+    assert s.pickup == "Rajiv Chowk Metro"
+    assert s.destination == "Sai Baba Mandir"
+    assert "Auto" in r2.reply

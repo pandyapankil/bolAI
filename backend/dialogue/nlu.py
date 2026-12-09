@@ -429,6 +429,59 @@ def extract_route_partial_landmarks(text: str, resolve_landmark_fn) -> tuple[str
     return None, None
 
 
+def extract_route_analysis(
+    text: str,
+    inspect_fn,
+    is_vague_fn,
+    is_external_fn,
+    is_home_fn,
+) -> dict | None:
+    """
+    Analyze '<pickup> se <destination>' route utterances into structured endpoint status
+    without guessing or conflating vague, qualified, and known external places.
+    """
+    if not text or not text.strip():
+        return None
+    norm = normalize_indic(text).strip()
+    _, replacement = extract_correction_parts(norm)
+    if replacement:
+        return None
+    cleaned = re.sub(r"^\s*from\s+", "", norm, flags=re.IGNORECASE).strip()
+    parts = [p.strip(" ,.;:!?") for p in _ROUTE_SPLIT_RE.split(cleaned) if p.strip(" ,.;:!?")]
+    if len(parts) < 2:
+        return None
+
+    best: tuple[int, dict] | None = None
+    for idx in range(len(parts) - 1):
+        left = " ".join(parts[: idx + 1])
+        right = " ".join(parts[idx + 1 :])
+        lm_l, qual_l = inspect_fn(left)
+        lm_r, qual_r = inspect_fn(right)
+        vague_l = is_vague_fn(left)
+        home_l = is_home_fn(left)
+        ext_l = is_external_fn(left)
+        ext_r = is_external_fn(right)
+        score = (
+            (3 if lm_l else 0)
+            + (3 if lm_r else 0)
+            + (2 if qual_l or qual_r else 0)
+            + (1 if vague_l or ext_l or ext_r else 0)
+        )
+        candidate = {
+            "pickup": lm_l.name if lm_l else None,
+            "destination": lm_r.name if lm_r else None,
+            "pickup_qualified": qual_l,
+            "dest_qualified": qual_r,
+            "pickup_vague": vague_l,
+            "pickup_home": home_l,
+            "pickup_external": ext_l,
+            "dest_external": ext_r,
+        }
+        if best is None or score > best[0]:
+            best = (score, candidate)
+    return best[1] if best else None
+
+
 def extract_route_landmarks(text: str, resolve_landmark_fn) -> tuple[str | None, str | None]:
     """
     Extract (pickup_name, destination_name) from natural single-turn route utterances:

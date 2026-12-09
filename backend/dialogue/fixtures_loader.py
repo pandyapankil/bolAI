@@ -103,6 +103,39 @@ EXTERNAL_PLACES = {
 
 EXTERNAL_PLACE_PHRASES = ("new delhi", "hawa mahal", "taj mahal", "india gate", "हवा महल", "ஹவா மஹால்")
 
+_LOCAL_AREA_TOKENS = {
+    "indirapuram", "waala", "wala", "wali", "local", "yahan", "yahin", "demo", "ghaziabad",
+    "इंदिरापुरम", "वाला", "वाली", "यहीं", "यहाँ", "இந்திராபுரம்",
+}
+
+_BENIGN_TURN_TOKENS = {
+    # Connectors / prepositions / pronouns / politeness
+    "se", "to", "from", "tak", "at", "on", "in", "by", "near", "paas", "pas",
+    "ke", "ka", "ki", "ko", "pe", "par", "me", "mein", "aur", "ya", "or", "and",
+    "the", "a", "an", "this", "that", "here", "there", "my", "mera", "meri", "mere",
+    "apna", "apne", "hum", "mujhe", "humein", "humko", "aap", "ji", "bhai", "amma",
+    # Ride / route / food intent & conversational tokens
+    "pickup", "pick", "up", "drop", "destination", "address", "delivery", "area",
+    "landmark", "sawaar", "uthao", "uthana", "jaana", "jana", "jaunga", "jaungi",
+    "jau", "janaa", "aana", "ana", "chahiye", "chahte", "chahti", "book", "karo",
+    "karna", "karein", "karen", "karne", "kar", "kiya", "ride", "auto", "car",
+    "cab", "taxi", "order", "khana", "food", "hai", "hain", "ho", "tha", "thi",
+    "please", "pls", "go", "going", "want", "need", "reach", "send", "bhej", "bhejo",
+    "lena", "le", "lo", "do", "de", "dena", "haan", "ha", "yes", "ok", "okay",
+    "theek", "thik", "nahi", "no", "not", "1", "2", "3", "one", "two", "three",
+    # Hindi Devanagari conversational tokens
+    "नमस्ते", "से", "तक", "को", "में", "पर", "पे", "के", "का", "की", "पास", "नजदीक",
+    "जाना", "जाऊंगा", "जाऊंगी", "आना", "चाहिए", "चाहते", "बुक", "करना", "करो", "करें",
+    "है", "हैं", "हो", "ऑटो", "कार", "राइड", "पिकअप", "सवार", "पहुंचना", "खाना",
+    "ऑर्डर", "डिलीवरी", "पता", "जी", "भाई", "हाँ", "हां", "नहीं", "ठीक",
+    # Tamil conversational tokens
+    "வணக்கம்", "தமிழில்", "பேசுங்கள்", "இருந்து", "இல்", "போக", "செல்ல", "வேண்டும்",
+    "அருகில்", "பக்கம்", "ஆட்டோ", "கார்", "பயணம்", "டெலிவரி", "ஆர்டர்", "உதவி",
+    "பண்ண", "பண்ணுங்க", "ஆம்", "இல்லை", "சரி", "அம்மா", "ஐயா", "ஏற", "புறப்படும்",
+}
+
+_HOME_TOKENS = {"ghar", "home", "घर", "வீடு"}
+
 
 def has_external_place(text: str) -> bool:
     low = nlu.normalize_indic(text).lower()
@@ -110,34 +143,63 @@ def has_external_place(text: str) -> bool:
     return bool(tokens & EXTERNAL_PLACES) or any(p in low for p in EXTERNAL_PLACE_PHRASES)
 
 
-def resolve_landmark(text: str) -> Optional[Landmark]:
+def has_unrecognized_qualifier(text: str, lm: Landmark) -> bool:
     """
-    Return the best-match landmark or None if score < 0.5.
-    If text is a correction ('Metro nahi, Railway Station'), resolve the replacement part first.
-    Never silently alias external-city places (e.g. 'Jaipur railway station') to Indirapuram fixtures.
+    True when an utterance containing a landmark also includes unrecognized qualifier
+    tokens (e.g. 'Patiala railway station' -> 'patiala') rather than pure local/turn words.
+    """
+    tokens = nlu._tokenise(text)
+    if not tokens:
+        return False
+    explained = set(_LOCAL_AREA_TOKENS) | set(_BENIGN_TURN_TOKENS)
+    explained |= nlu._tokenise(lm.name)
+    for alias in lm.aliases:
+        explained |= nlu._tokenise(alias)
+    return bool(tokens - explained)
+
+
+def inspect_landmark_candidate(text: str) -> tuple[Optional[Landmark], Optional[str]]:
+    """
+    Inspect a location phrase:
+    - Returns (Landmark, None) on a clean match to an Indirapuram fixture landmark.
+    - Returns (None, candidate_name) when it matches a fixture landmark with an unrecognized
+      qualifier (e.g. 'Patiala railway station' -> (None, 'Railway Station')).
+    - Returns (None, None) when no fixture landmark applies (empty, vague, external, or unknown).
     """
     if not text or not text.strip():
-        return None
+        return None, None
     _, replacement = nlu.extract_correction_parts(text)
     target = replacement or text
-    if has_external_place(target):
-        return None
+    if is_vague_pickup(target) or has_external_place(target):
+        return None, None
     scored = [(lm, lm.match_score(target)) for lm in LANDMARKS]
     best = max(scored, key=lambda x: x[1])
-    if best[1] >= 0.5:
-        return best[0]
-    if replacement:
-        scored_full = [(lm, lm.match_score(text)) for lm in LANDMARKS]
-        best_full = max(scored_full, key=lambda x: x[1])
-        return best_full[0] if best_full[1] >= 0.5 else None
-    return None
+    if best[1] < 0.5:
+        return None, None
+    if has_unrecognized_qualifier(target, best[0]):
+        return None, best[0].name
+    return best[0], None
+
+
+def resolve_landmark(text: str) -> Optional[Landmark]:
+    """
+    Return the best-match landmark or None if score < 0.5 or qualified/external.
+    If text is a correction ('Metro nahi, Railway Station'), resolve the replacement part first.
+    Never silently alias external-city or qualified places (e.g. 'Patiala railway station')
+    to Indirapuram fixtures.
+    """
+    lm, _ = inspect_landmark_candidate(text)
+    return lm
 
 
 def ambiguous_landmarks(text: str) -> list[Landmark]:
-    """Return all landmarks that have score >= 0.5 (for ambiguity detection)."""
-    if has_external_place(text):
+    """Return all clean landmarks that have score >= 0.5 (for ambiguity detection)."""
+    if is_vague_pickup(text) or has_external_place(text):
         return []
-    return [lm for lm in LANDMARKS if lm.match_score(text) >= 0.5]
+    return [
+        lm for lm in LANDMARKS
+        if lm.match_score(text) >= 0.5 and not has_unrecognized_qualifier(text, lm)
+    ]
 
 
 VAGUE_PICKUP_PHRASES = {
@@ -153,7 +215,38 @@ def is_vague_pickup(text: str) -> bool:
     t = nlu.normalize_indic(text).lower().strip()
     if t in VAGUE_PICKUP_PHRASES or t.startswith("ghar") or t.startswith("घर"):
         return True
+    tokens = nlu._tokenise(t)
+    if tokens & _HOME_TOKENS:
+        return True
     return any(p in t for p in VAGUE_PICKUP_PHRASES if len(p) >= 4)
+
+
+def is_home_pickup(text: str) -> bool:
+    tokens = nlu._tokenise(text or "")
+    low = nlu.normalize_indic(text or "").lower()
+    return bool(tokens & _HOME_TOKENS) or any(h in low for h in _HOME_TOKENS)
+
+
+def is_external_confirmation(text: str) -> bool:
+    """True when caller answers that a qualified place is outside Indirapuram / another city."""
+    low = nlu.normalize_indic(text or "").lower()
+    if has_external_place(text) or nlu.is_negative(text):
+        return True
+    return any(p in low for p in (
+        "kisi aur", "aur shehar", "aur shahar", "doosra", "doosre", "dusra", "dusre",
+        "bahar", "other city", "outside", "different",
+        "किसी और", "दूसरे शहर", "बाहर", "வேறு ஊர்", "வெளியூர்",
+    ))
+
+
+def is_local_confirmation(text: str) -> bool:
+    """True when caller confirms the local Indirapuram landmark (e.g. 'Indirapuram waala')."""
+    if is_external_confirmation(text):
+        return False
+    tokens = nlu._tokenise(text or "")
+    if tokens & {"indirapuram", "waala", "wala", "wali", "local", "yahan", "yahin", "इंदिरापुरम", "यहीं", "यहाँ", "இந்திராபுரம்"}:
+        return True
+    return nlu.is_affirmative(text)
 
 
 # ---------------------------------------------------------------------------

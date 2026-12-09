@@ -63,6 +63,8 @@ class DialogueSession:
     # For offer-choices recovery
     pending_choices: list = field(default_factory=list)
     pending_slot: Optional[str] = None
+    pending_local_landmark: Optional[str] = None
+    pending_local_slot: Optional[str] = None  # "pickup" | "destination"
 
     # For mid-flow task-switch guard
     pending_cancel_confirm: bool = False

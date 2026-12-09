@@ -81,13 +81,24 @@ def ride_ask_pickup(lang: str) -> str:
     return "Theek hai. Aap kahan se sawaar honge?"
 
 
-def ride_ask_pickup_landmark(lang: str) -> str:
-    """When pickup is vague — ask for a nearby landmark."""
+def ride_ask_pickup_landmark(lang: str, is_home: bool = False) -> str:
+    """When pickup is vague/unknown — ask for a nearby landmark."""
+    if is_home:
+        if lang == "ta":
+            return "உங்கள் வீட்டின் அருகில் உள்ள இடம் எது?"
+        return "Aapke ghar ke paas kaunsa landmark hai?"
     if lang == "ta":
         return "அருகில் உள்ள இடத்தின் பெயர் சொல்லுங்கள்."
     if lang == "hinglish":
         return "Koi nearby landmark bataiye — jaise mandir ya station."
     return "Koi paas ka landmark bataiye — jaise mandir ya station."
+
+
+def ride_confirm_local_landmark(landmark_name: str, lang: str) -> str:
+    """When a fixture landmark carries an unrecognized qualifier, verify Indirapuram vs another city."""
+    if lang == "ta":
+        return f"இது இந்திராபுரம் {landmark_name} ஆ, அல்லது வேறு ஊரா?"
+    return f"Indirapuram waala {landmark_name}, ya kisi aur shehar ka?"
 
 
 def ride_obscured_retry(lang: str) -> str:

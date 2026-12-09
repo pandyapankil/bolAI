@@ -37,8 +37,8 @@ Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud 
 | `PORT` | No | `3000` | HTTP server & Docker `HEALTHCHECK` port; dynamically overridden by cloud hosts (e.g., Cloud Run injects `PORT=8080`) |
 | `BOLAI_DB_PATH` | No | `/app/data/bolai.db` (Docker) / `data/bolai.db` (local) | SQLite database file path for sessions, receipts, SMS simulator, drafts, and callbacks |
 | `VERTEX_TTS_PROJECT` | No | empty | Google Cloud **project ID** enabling Vertex AI TTS (and Vertex AI ASR when `VERTEX_ASR_PROJECT` is unset) via IAM ADC |
-| `VERTEX_TTS_LOCATION` | No | `global` | Vertex AI TTS endpoint location (`global` recommended for `gemini-2.5-flash-tts`) |
-| `VERTEX_TTS_MODEL` | No | `gemini-2.5-flash-tts` | Vertex native audio generation model ID |
+| `VERTEX_TTS_LOCATION` | No | `global` | Vertex AI TTS endpoint location (`global` recommended for `gemini-3.8-flash-tts`) |
+| `VERTEX_TTS_MODEL` | No | `gemini-3.8-flash-tts` | Vertex native audio generation model ID |
 | `VERTEX_ASR_PROJECT` | No | empty (`VERTEX_TTS_PROJECT`) | Optional override GCP project ID for Vertex AI multimodal audio ASR |
 | `VERTEX_ASR_LOCATION` | No | `global` (`VERTEX_TTS_LOCATION`) | Vertex AI ASR endpoint location |
 | `VERTEX_ASR_MODEL` | No | `gemini-3.5-flash-lite` | Vertex AI multimodal audio transcription model ID |
@@ -60,7 +60,7 @@ Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud 
 
 ## Enable Vertex AI speech (ASR & TTS) on Cloud Run
 
-1. In the billing-enabled project, enable `aiplatform.googleapis.com`. Confirm `gemini-2.5-flash-tts` and `gemini-3.5-flash-lite` are available in `global` and set a budget alert for demo usage.
+1. In the billing-enabled project, enable `aiplatform.googleapis.com`. Confirm `gemini-3.8-flash-tts` and `gemini-3.5-flash-lite` are available in `global` and set a budget alert for demo usage.
 2. Grant the **Cloud Run runtime service account** `roles/aiplatform.user` in that project. Authentication uses Application Default Credentials; do not download a service account key or add a `GEMINI_API_KEY`.
 3. Deploy with `VERTEX_TTS_PROJECT=<project-id>` (covering both TTS and ASR automatically). For local non-container testing, install `backend/requirements.txt` and run `gcloud auth application-default login` first.
 4. Confirm `/api/status` reports `vertex_tts_selected: true` and `vertex_asr_selected: true`, then test synthesis & transcription directly:
@@ -97,7 +97,7 @@ Standard LLM wrappers invent prices, skip consent, or double-book on repeated co
 | Capability | Default Keyless Docker Mode | Vertex AI Cloud Run Mode (Zero API Keys) | With Twilio `.env` Keys |
 | :--- | :--- | :--- | :--- |
 | Dialogue State, Slot Recovery, Idempotency | **Real** (Python + SQLite) | **Real** (Python + SQLite) | **Real** |
-| Spoken Output (TTS) | **Real** (`edge-tts` neural HI/TA + browser fallback) | **Real** (Vertex AI `gemini-2.5-flash-tts` via ADC) | **Real** |
+| Spoken Output (TTS) | **Real** (`edge-tts` neural HI/TA + browser fallback) | **Real** (Vertex AI `gemini-3.8-flash-tts` via ADC) | **Real** |
 | Microphone Input (ASR) | **Real** (Browser Web Speech API + VAD / text) | **Real** (Vertex AI `gemini-3.5-flash-lite` multimodal ASR via ADC) | **Real** |
 | Ride Dispatch / Food Ordering / Ration Card | **Mocked** (Local Indirapuram fixtures + SQLite) | **Mocked** (Local fixtures + SQLite) | **Mocked** |
 | Outbound SMS & PSTN Call | **Simulated** (On-screen SMS Simulator) | **Simulated** (On-screen SMS Simulator) | **Wired** (`ENABLE_REAL_SMS=false` safe by default; Twilio TwiML + WS `media`/`dtmf` unit-tested with mocks) |
@@ -117,7 +117,7 @@ bolAI/
 │   ├── runtime/                 # InterruptionController (<300ms) & SilenceTimer
 │   └── voice/                   # Vertex AI / Gemini voice adapters & Twilio Media Stream handler
 ├── frontend/                    # React + Vite simulator, pipeline stepper, DTMF & dashboard
-├── tests/                       # Pytest suite (70 tests), acceptance suite (106 assertions), Playwright E2E (35 checks)
+├── tests/                       # Pytest suite (70+ tests), acceptance suite (106 assertions), Playwright E2E (35 checks)
 ├── fixtures.json                # Caller personas, landmarks, rides, restaurants, paperwork data
 ├── Dockerfile                   # Multi-stage Vite + FastAPI production image (honors PORT, default 3000)
 └── docker-compose.yml           # Single-command startup on port 3000
@@ -128,7 +128,7 @@ bolAI/
 ## Verification
 
 ```bash
-# Backend state-machine, consent, Vertex AI ADC, DTMF & endpoint tests (70 passed)
+# Backend state-machine, consent, Vertex AI ADC, DTMF & endpoint tests
 python3 -m pytest -q
 
 # Full SPEC acceptance scenarios (106 assertions across 5 calls)
