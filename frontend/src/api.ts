@@ -3,6 +3,7 @@ const BASE = ''
 export interface StatusResponse {
   vertex_tts_selected: boolean
   vertex_asr_selected?: boolean
+  vertex_live_selected?: boolean
   gemini_configured: boolean
   twilio_configured: boolean
   browser_voice_ready?: boolean

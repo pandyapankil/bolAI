@@ -1093,21 +1093,21 @@ export default function App() {
           }}
         />
         <span style={{ fontWeight: 600, color: C.text }}>
-          {(status?.vertex_tts_selected || status?.vertex_asr_selected) && cloudVoiceEnabled
-            ? `Vertex AI Browser Voice (${status?.vertex_asr_selected && cloudAsrEnabled ? "Vertex ASR" : "Browser ASR"} + ${status?.vertex_tts_selected ? "Native HI/TA TTS" : "Neural TTS"})`
+          {(status?.vertex_tts_selected || status?.vertex_asr_selected || status?.vertex_live_selected) && cloudVoiceEnabled
+            ? `Vertex AI ${status?.handset_ready ? 'Voice' : 'Browser Voice'} (${status?.vertex_asr_selected && cloudAsrEnabled ? 'Vertex ASR' : 'Browser ASR'} + ${status?.vertex_tts_selected ? 'Native HI/TA TTS' : 'Neural TTS'})`
             : status?.handset_ready
-            ? 'Gemini Voice Active · Twilio Handset PSTN Configured (Unverified)'
+            ? `Gemini Voice Active · Twilio PSTN (${cloudAsrEnabled && cloudVoiceEnabled ? 'Gemini ASR' : 'Browser ASR'})`
             : status?.gemini_configured && cloudVoiceEnabled
               ? `Gemini Cloud Voice Active (${cloudAsrEnabled ? 'Gemini ASR' : 'Browser ASR'} + Native HI/TA TTS)`
               : 'Keyless Voice Mode (Neural TTS · Browser Mic ASR · Zero API Keys)'}
         </span>
         <span style={{ color: C.muted }}>
           {status?.handset_ready
-            ? 'Handset PSTN Ready (Unverified)'
+            ? (status?.vertex_live_selected ? 'Handset PSTN Ready (Vertex IAM ADC · Unverified)' : 'Handset PSTN Ready (Unverified)')
             : status?.twilio_configured
-              ? 'Twilio creds set — handset bridge needs GEMINI_API_KEY'
+              ? 'Twilio creds set — handset bridge needs Vertex Live or GEMINI_API_KEY'
               : (status?.vertex_tts_selected || status?.vertex_asr_selected)
-                ? 'GCP IAM ADC · Zero API Keys (Browser voice ready · Handset off)'
+                ? 'GCP IAM ADC · Zero API Keys (Browser voice ready · Add Twilio creds for handset)'
                 : status?.gemini_configured
                   ? 'Gemini Key Configured (SMS stays in simulator)'
                   : 'Browser Voice + Neural TTS active (Zero API Keys)'}

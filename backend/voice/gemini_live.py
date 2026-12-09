@@ -1,12 +1,11 @@
 """
-Gemini Voice integration:
+Gemini & Vertex AI Voice integration:
 - REST ASR (`transcribe_audio_detailed` / `transcribe_audio_with_gemini`)
-- REST TTS (`synthesize_speech_with_gemini` -> WAV audio bytes)
-- WebSocket Live Bidi bridge (`GeminiLiveBridge`)
-ONLY active when GEMINI_API_KEY is non-empty.
+- REST TTS (`synthesize_speech_with_gemini` / Vertex AI TTS -> WAV audio bytes)
+- WebSocket Live Bidi bridge (`GeminiLiveBridge`) over Vertex AI IAM ADC or Gemini API key.
 
 Key Architecture Rule:
-Gemini performs ASR / TTS / audio handling, while ALL dialogue transitions,
+Gemini/Vertex performs ASR / TTS / audio handling, while ALL dialogue transitions,
 confirmations, slot validation, and receipts are strictly routed through the
 pure-Python DialogueEngine.
 """
@@ -14,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections import deque
+import inspect
 import json
 import logging
 import struct
@@ -44,6 +44,28 @@ GEMINI_LIVE_WS_URL = (
     "wss://generativelanguage.googleapis.com/ws/"
     "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 )
+
+
+def _vertex_live_target() -> Optional[tuple[str, str, str]]:
+    project = (
+        getattr(config, "VERTEX_LIVE_PROJECT", "")
+        or getattr(config, "VERTEX_TTS_PROJECT", "")
+        or getattr(config, "VERTEX_ASR_PROJECT", "")
+    ).strip()
+    if not project:
+        return None
+    location = (getattr(config, "VERTEX_LIVE_LOCATION", "") or "asia-south1").strip() or "asia-south1"
+    model = (getattr(config, "VERTEX_LIVE_MODEL", "") or "gemini-3.8-live").strip() or "gemini-3.8-live"
+    return project, location, model
+
+
+
+def _vertex_live_ws_url(location: str) -> str:
+    host = "aiplatform.googleapis.com" if location == "global" else f"{location}-aiplatform.googleapis.com"
+    return (
+        f"wss://{host}/ws/"
+        "google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
+    )
 
 
 def pcm16_to_wav(pcm16_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
@@ -240,6 +262,7 @@ def _tts_payload(text: str, language_hint: str) -> dict:
         },
     }
 
+
 def _tts_audio(body: dict) -> Optional[bytes]:
     for cand in body.get("candidates", []):
         for part in cand.get("content", {}).get("parts", []):
@@ -264,6 +287,17 @@ def _get_vertex_credentials():
         import google.auth
         _VERTEX_CREDS, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
     return _VERTEX_CREDS
+
+
+def _get_vertex_access_token() -> str:
+    from google.auth.transport.requests import Request
+
+    credentials = _get_vertex_credentials()
+    if not getattr(credentials, "token", None) or not getattr(credentials, "valid", False):
+        credentials.refresh(Request())
+    if not getattr(credentials, "token", None):
+        raise RuntimeError("Vertex ADC credentials returned empty access token")
+    return str(credentials.token)
 
 
 def _vertex_generate(
@@ -349,8 +383,8 @@ async def synthesize_speech_with_fallback(
 ) -> Optional[tuple[bytes, str]]:
     """
     Synthesize speech:
-    1. Try Gemini Cloud TTS if configured.
-    2. If Gemini fails, is quota-exhausted (HTTP 429), or missing, fall back to neural edge-tts.
+    1. Try Vertex AI TTS if configured (IAM ADC).
+    2. Else try Gemini Cloud TTS if configured, then neural edge-tts.
     Returns (audio_bytes, media_type).
     """
     if config.VERTEX_TTS_PROJECT:
@@ -397,6 +431,7 @@ class GeminiLiveBridge:
         self.setup_timeout = setup_timeout
         self.tx_idle_flush_seconds = tx_idle_flush_seconds
         self.is_connected = False
+        self.transport: Optional[str] = None
         self.last_error: Optional[str] = None
         self._ws = None
         self._recv_task: Optional[asyncio.Task] = None
@@ -414,29 +449,59 @@ class GeminiLiveBridge:
 
     @classmethod
     def is_available(cls) -> bool:
+        if _vertex_live_target() is not None:
+            return True
         return GEMINI_CONFIGURED and bool(GEMINI_API_KEY.strip())
 
     async def connect(self) -> bool:
         """
-        Connects to Gemini Multimodal Live API via WebSocket, sends setup,
-        and waits for `setupComplete` before marking the bridge connected.
-        Returns False gracefully when keys/deps are absent or setup fails/times out.
+        Connects to Vertex AI Live (IAM ADC) or Gemini Multimodal Live API via WebSocket,
+        sends setup, and waits for `setupComplete` before marking the bridge connected.
+        Returns False gracefully when creds/deps are absent or setup fails/times out.
         """
         if not self.is_available() or websockets is None:
-            self.last_error = "Gemini Live unavailable (missing API key or websockets library)"
+            self.last_error = "Live bridge unavailable (missing Vertex project / GEMINI_API_KEY or websockets library)"
             return False
 
         self.last_error = None
         self._setup_event.clear()
         self._setup_failed = False
         self.is_connected = False
+        self.transport = None
 
-        ws_url = f"{GEMINI_LIVE_WS_URL}?key={GEMINI_API_KEY}"
+        vertex_target = _vertex_live_target()
         try:
-            self._ws = await websockets.connect(ws_url, max_size=None)
+            if vertex_target:
+                project, location, model = vertex_target
+                ws_url = _vertex_live_ws_url(location)
+                setup_model = f"projects/{project}/locations/{location}/publishers/google/models/{model}"
+                token = await asyncio.to_thread(_get_vertex_access_token)
+                extra_headers: Optional[dict[str, str]] = {"Authorization": f"Bearer {token}"}
+                transport = "vertex_live"
+            else:
+                ws_url = f"{GEMINI_LIVE_WS_URL}?key={GEMINI_API_KEY}"
+                setup_model = GEMINI_LIVE_MODEL
+                extra_headers = None
+                transport = "gemini_live"
+
+            connect_kwargs: dict = {"max_size": None}
+            params = inspect.signature(websockets.connect).parameters
+            accepts_var_kw = any(
+                param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+            )
+            if extra_headers:
+                if "additional_headers" in params:
+                    connect_kwargs["additional_headers"] = extra_headers
+                else:
+                    connect_kwargs["extra_headers"] = extra_headers
+                if "compression" in params or accepts_var_kw:
+                    connect_kwargs["compression"] = None
+
+            self.transport = transport
+            self._ws = await websockets.connect(ws_url, **connect_kwargs)
             setup_msg = {
                 "setup": {
-                    "model": GEMINI_LIVE_MODEL,
+                    "model": setup_model,
                     "generationConfig": {
                         "responseModalities": ["AUDIO"],
                     },
@@ -447,6 +512,8 @@ class GeminiLiveBridge:
                                 "text": (
                                     "You are the speech I/O layer for BolAI. "
                                     "Repeat exact provided prompts verbatim in Hindi, Hinglish, or Tamil. "
+                                    "Only speak when given a text message starting with 'Speak this verbatim'; "
+                                    "stay completely silent in response to caller audio-only turns. "
                                     "Do not invent fares, landmarks, or bookings."
                                 )
                             }
@@ -463,16 +530,27 @@ class GeminiLiveBridge:
             self.is_connected = True
             return True
         except asyncio.TimeoutError:
-            self.last_error = f"Gemini Live setup timed out after {self.setup_timeout}s"
+            label = "Vertex Live" if self.transport == "vertex_live" else "Gemini Live"
+            self.last_error = f"{label} setup timed out after {self.setup_timeout}s"
             await self.close()
             return False
         except Exception as exc:
-            self.last_error = f"Gemini Live connection failed: {type(exc).__name__}"
+            label = "Vertex Live" if self.transport == "vertex_live" else "Gemini Live"
+            resp = getattr(exc, "response", None)
+            status_code = getattr(resp, "status_code", None) or getattr(exc, "status_code", None)
+            body_preview = ""
+            if resp is not None and getattr(resp, "body", None):
+                raw_body = resp.body if isinstance(resp.body, (bytes, bytearray)) else str(resp.body).encode("utf-8", "replace")
+                body_preview = raw_body[:240].decode("utf-8", errors="replace").replace("\n", " ")
+            detail = f" status={status_code}" if status_code is not None else ""
+            if body_preview:
+                detail += f" body={body_preview}"
+            self.last_error = f"{label} connection failed: {type(exc).__name__}{detail}"
             await self.close()
             return False
 
     async def send_audio_chunk(self, pcm16_bytes: bytes, sample_rate: int = 16000) -> None:
-        """Streams caller PCM16 audio chunk into Gemini Live session."""
+        """Streams caller PCM16 audio chunk into Live session."""
         if not self.is_connected or self._ws is None or not pcm16_bytes:
             return
         msg = {
@@ -493,7 +571,7 @@ class GeminiLiveBridge:
 
     async def speak_text(self, text: str) -> Optional[int]:
         """
-        Ask Gemini Live to speak an exact DialogueEngine prompt aloud.
+        Ask Live API to speak an exact DialogueEngine prompt aloud.
         Associates subsequent output audio with a monotonic reply ID.
         """
         if not self.is_connected or self._ws is None or not text.strip():

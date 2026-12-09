@@ -23,7 +23,7 @@ Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud 
 - **Keyless Voice Mode** works out of the box:
   - Deterministic Python dialogue state machine, SQLite persistence, DTMF keypad, and SMS Simulator run locally.
   - Neural Indic TTS (`edge-tts` for Hindi/Tamil, with browser `speechSynthesis` fallback) and browser Web Speech microphone ASR work without API keys.
-- **Enterprise Vertex AI Mode (Zero API Keys via IAM ADC):** Set `VERTEX_TTS_PROJECT` (and optionally `VERTEX_ASR_PROJECT`) to your GCP project ID so both multimodal audio ASR (`/api/voice/transcribe`) and native HI/TA TTS (`/api/voice/speak`) run on Vertex AI using Application Default Credentials.
+- **Enterprise Vertex AI Mode (Zero API Keys via IAM ADC):** Set `VERTEX_TTS_PROJECT` (and optionally `VERTEX_ASR_PROJECT` / `VERTEX_LIVE_PROJECT`) to your GCP project ID so browser multimodal ASR (`/api/voice/transcribe`), native HI/TA TTS (`/api/voice/speak`), AND the Twilio PSTN Live bridge (`/ws/twilio-stream` via `gemini-3.8-live`) all run on Vertex AI using Application Default Credentials — no `GEMINI_API_KEY` required.
 - **Optional Cloud Voice Mode (`.env`):** Copy `.env.example` to `.env` and add `GEMINI_API_KEY` (for AI Studio ASR/TTS or Live bridge) and/or Twilio credentials for inbound PSTN Media Streams (`/twilio/voice`, `/ws/twilio-stream`).
 
 ---
@@ -42,6 +42,9 @@ Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud 
 | `VERTEX_ASR_PROJECT` | No | empty (`VERTEX_TTS_PROJECT`) | Optional override GCP project ID for Vertex AI multimodal audio ASR |
 | `VERTEX_ASR_LOCATION` | No | `global` (`VERTEX_TTS_LOCATION`) | Vertex AI ASR endpoint location |
 | `VERTEX_ASR_MODEL` | No | `gemini-3.5-flash-lite` | Vertex AI multimodal audio transcription model ID |
+| `VERTEX_LIVE_PROJECT` | No | empty (`VERTEX_TTS_PROJECT`) | Optional override GCP project ID for Vertex AI Live bidirectional Twilio bridge |
+| `VERTEX_LIVE_LOCATION` | No | `asia-south1` | Regional Vertex AI Live endpoint (`gemini-3.8-live` requires regional endpoint, not `global`) |
+| `VERTEX_LIVE_MODEL` | No | `gemini-3.8-live` | Vertex AI Multimodal Live model ID bridged from Twilio Media Streams |
 | `GEMINI_API_KEY` | No | `""` (empty) | Optional Google Gemini API key enabling AI Studio ASR/TTS and Gemini Live voice bridge |
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Gemini REST model used for multimodal audio ASR transcription |
 | `GEMINI_TTS_MODEL` | No | `gemini-2.5-flash-preview-tts` | Gemini TTS model used when `GEMINI_API_KEY` is configured (`edge-tts` fallback on error) |
@@ -60,9 +63,9 @@ Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud 
 
 ## Enable Vertex AI speech (ASR & TTS) on Cloud Run
 
-1. In the billing-enabled project, enable `aiplatform.googleapis.com`. Confirm `gemini-3.8-flash-tts` and `gemini-3.5-flash-lite` are available in `global` and set a budget alert for demo usage.
+1. In the billing-enabled project, enable `aiplatform.googleapis.com`. Confirm `gemini-3.8-flash-tts` and `gemini-3.5-flash-lite` are available in `global` (and `gemini-3.8-live` in `asia-south1` if using Twilio PSTN) and set a budget alert for demo usage.
 2. Grant the **Cloud Run runtime service account** `roles/aiplatform.user` in that project. Authentication uses Application Default Credentials; do not download a service account key or add a `GEMINI_API_KEY`.
-3. Deploy with `VERTEX_TTS_PROJECT=<project-id>` (covering both TTS and ASR automatically). For local non-container testing, install `backend/requirements.txt` and run `gcloud auth application-default login` first.
+3. Deploy with `VERTEX_TTS_PROJECT=<project-id>` (covering browser TTS/ASR and Twilio Live `gemini-3.8-live` in `asia-south1` automatically). For local non-container testing, install `backend/requirements.txt` and run `gcloud auth application-default login` first.
 4. Confirm `/api/status` reports `vertex_tts_selected: true` and `vertex_asr_selected: true`, then test synthesis & transcription directly:
 
 ```bash
@@ -74,7 +77,7 @@ curl --fail-with-body -sS -F "audio=@greeting.wav" -F "language=hi" \
   "$SERVICE_URL/api/voice/transcribe"
 ```
 
-With Vertex selected, server synthesis errors return HTTP 502 and the UI falls back to browser `speechSynthesis` rather than forwarding text to Edge TTS. Server transcription errors also return HTTP 502 without silently resubmitting your recorded audio to another provider — the UI offers an explicit **Use browser mic** button (and a **Cloud ASR** toggle) to switch subsequent turns to browser Web Speech recognition. Note that `/api/status` reports `browser_voice_ready` separately from `handset_ready` (`GeminiLiveBridge` PSTN calls still require `GEMINI_API_KEY`). Unset `VERTEX_TTS_PROJECT` (and `VERTEX_ASR_PROJECT`) to restore the default keyless mode.
+With Vertex selected, server synthesis errors return HTTP 502 and the UI falls back to browser `speechSynthesis` rather than forwarding text to Edge TTS. Server transcription errors also return HTTP 502 without silently resubmitting your recorded audio to another provider — the UI offers an explicit **Use browser mic** button (and a **Cloud ASR** toggle) to switch subsequent turns to browser Web Speech recognition. Note that `/api/status` reports `browser_voice_ready` separately from `handset_ready` (`handset_ready` becomes `true` once Twilio credentials are configured alongside either Vertex AI IAM ADC or `GEMINI_API_KEY`). Unset `VERTEX_TTS_PROJECT` (and `VERTEX_ASR_PROJECT`) to restore the default keyless mode.
 
 ---
 

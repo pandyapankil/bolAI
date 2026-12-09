@@ -121,11 +121,15 @@ def api_status():
         gemini_configured=bool(config.GEMINI_CONFIGURED),
         vertex_tts_selected=bool(config.VERTEX_TTS_PROJECT),
         vertex_asr_selected=bool(config.VERTEX_ASR_PROJECT or config.VERTEX_TTS_PROJECT),
+        vertex_live_selected=bool(
+            config.VERTEX_LIVE_PROJECT or config.VERTEX_TTS_PROJECT or config.VERTEX_ASR_PROJECT
+        ),
         twilio_configured=bool(config.TWILIO_CONFIGURED),
     )
     return {
         "vertex_tts_selected": st["vertex_tts_selected"],
         "vertex_asr_selected": st["vertex_asr_selected"],
+        "vertex_live_selected": st["vertex_live_selected"],
         "gemini_configured": st["gemini_configured"],
         "twilio_configured": st["twilio_configured"],
         "browser_voice_ready": st["browser_voice_ready"],
