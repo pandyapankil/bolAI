@@ -69,7 +69,7 @@ def test_call_1():
     engine = new_engine()
     session, greeting = start(engine, RAMESH_PHONE)
 
-    step(name, "opening_greeting", assert_contains, greeting, "Namaste", label="greeting")
+    step(name, "opening_greeting", assert_contains, greeting, "Namaste! வணக்கம்!", label="greeting")
     step(name, "greet_by_name", assert_contains, greeting, "Ramesh", label="greeting name")
 
     r1 = turn(engine, session, "Auto book karna hai")
@@ -116,7 +116,7 @@ def test_call_2():
     engine = new_engine()
     session, greeting = start(engine, LAKSHMI_PHONE)
 
-    step(name, "opening_greeting", lambda: "வணக்கம்" in greeting and "Namaste" not in greeting)
+    step(name, "opening_greeting", assert_contains, greeting, "Namaste! வணக்கம்!", label="greeting")
     step(name, "greet_by_name", assert_contains, greeting, "Lakshmi", label="greeting name")
 
     # Mixed Hindi-Tamil opening -> Hindi reply asking delivery area
@@ -169,7 +169,7 @@ def test_call_3():
     t0 = time.time()
     session, greeting = start(engine, VISHAL_PHONE)
 
-    step(name, "opening_greeting", assert_contains, greeting, "Namaste", label="greeting")
+    step(name, "opening_greeting", assert_contains, greeting, "Namaste! வணக்கம்!", label="greeting")
     step(name, "greet_by_name", assert_contains, greeting, "Vishal", label="greeting name")
     step(name, "language_hinglish", lambda: session.language == "hinglish")
 
@@ -224,7 +224,7 @@ def test_call_4():
     lats = asyncio.run(verify_two_interrupts())
     step(name, "two_interrupts_under_300ms", lambda: len(lats) == 2 and all(l < 300.0 for l in lats))
 
-    step(name, "opening_greeting", assert_contains, greeting, "Namaste", label="greeting")
+    step(name, "opening_greeting", assert_contains, greeting, "Namaste! வணக்கம்!", label="greeting")
 
     turn(engine, session, "Auto book karna hai")
     turn(engine, session, "Mandir")
@@ -276,7 +276,7 @@ def test_call_5():
     engine = new_engine()
     session, greeting = start(engine, RAMESH_PHONE)
 
-    step(name, "opening_greeting", assert_contains, greeting, "Namaste", label="greeting")
+    step(name, "opening_greeting", assert_contains, greeting, "Namaste! வணக்கம்!", label="greeting")
 
     r1 = turn(engine, session, "ration card renew karna hai")
     step(name, "paperwork_intent_detected", lambda: session.active_flow == "paperwork_flow")

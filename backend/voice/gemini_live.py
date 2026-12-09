@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 from typing import Optional, Callable, Awaitable
 
+from .. import config
 from ..config import (
     GEMINI_API_KEY,
     GEMINI_CONFIGURED,
@@ -90,17 +91,54 @@ def _post_gemini_json(model: str, payload: dict, timeout: int = 15) -> Optional[
         return None
 
 
+def _parse_asr_body(body: dict, model: str) -> Optional[dict]:
+    candidates = body.get("candidates", [])
+    if not candidates:
+        return None
+    parts = candidates[0].get("content", {}).get("parts", [])
+    raw = " ".join(p.get("text", "") for p in parts).strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON root is not an object")
+        text = str(parsed.get("text", "")).strip()
+        raw_conf = parsed.get("confidence", 0.5)
+        conf = float(raw_conf) if raw_conf is not None else 0.5
+        obscured = bool(parsed.get("is_obscured", False)) or text in ("...", "")
+        if text:
+            return {
+                "text": text,
+                "confidence": max(0.0, min(1.0, conf)),
+                "is_obscured": obscured,
+                "model": model,
+            }
+    except (ValueError, TypeError):
+        # Never promote malformed/unstructured ASR responses to high confidence.
+        return {
+            "text": raw,
+            "confidence": 0.45,
+            "is_obscured": True,
+            "model": model,
+        }
+    return None
+
+
 async def transcribe_audio_detailed(
     audio_bytes: bytes,
     mime_type: str = "audio/webm",
     language_hint: str = "hi",
 ) -> Optional[dict]:
     """
-    Key-gated Gemini REST audio transcription returning:
+    Vertex AI (IAM ADC) or key-gated Gemini REST audio transcription returning:
     {"text": str, "confidence": float, "is_obscured": bool, "model": str}.
-    Returns None when GEMINI_API_KEY is unset or transcription fails.
+    Returns None when neither Vertex AI nor GEMINI_API_KEY is configured, or transcription fails.
     """
-    if not GEMINI_CONFIGURED or not GEMINI_API_KEY.strip() or not audio_bytes:
+    vertex_project = config.VERTEX_ASR_PROJECT or config.VERTEX_TTS_PROJECT
+    if not audio_bytes:
+        return None
+    if not vertex_project and (not GEMINI_CONFIGURED or not GEMINI_API_KEY.strip()):
         return None
 
     clean_mime = mime_type.split(";")[0].strip() or "audio/webm"
@@ -119,15 +157,16 @@ async def transcribe_audio_detailed(
     payload = {
         "contents": [
             {
+                "role": "user",
                 "parts": [
                     {"text": prompt},
                     {
-                        "inline_data": {
-                            "mime_type": clean_mime,
+                        "inlineData": {
+                            "mimeType": clean_mime,
                             "data": base64.b64encode(audio_bytes).decode("ascii"),
                         }
                     },
-                ]
+                ],
             }
         ],
         "generationConfig": {
@@ -135,6 +174,27 @@ async def transcribe_audio_detailed(
             "responseMimeType": "application/json",
         },
     }
+
+    if vertex_project:
+        def _call_vertex() -> Optional[dict]:
+            model = config.VERTEX_ASR_MODEL or config.GEMINI_MODEL
+            try:
+                body = _vertex_generate(
+                    payload,
+                    project=vertex_project,
+                    location=config.VERTEX_ASR_LOCATION,
+                    model=model,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Vertex ASR failed (%s, HTTP %s)",
+                    type(exc).__name__,
+                    getattr(getattr(exc, "response", None), "status_code", None),
+                )
+                return None
+            return _parse_asr_body(body, model) if body else None
+
+        return await asyncio.to_thread(_call_vertex)
 
     def _call() -> Optional[dict]:
         models = tuple(dict.fromkeys((GEMINI_MODEL, "gemini-flash-lite-latest", "gemini-3.1-flash-lite")))
@@ -144,36 +204,9 @@ async def transcribe_audio_detailed(
                 continue
             if idx > 0:
                 logger.info("Gemini ASR fell back from %s to %s", models[0], model)
-            candidates = body.get("candidates", [])
-            if not candidates:
-                continue
-            parts = candidates[0].get("content", {}).get("parts", [])
-            raw = " ".join(p.get("text", "") for p in parts).strip()
-            if not raw:
-                continue
-            try:
-                parsed = json.loads(raw)
-                if not isinstance(parsed, dict):
-                    raise ValueError("JSON root is not an object")
-                text = str(parsed.get("text", "")).strip()
-                raw_conf = parsed.get("confidence", 0.5)
-                conf = float(raw_conf) if raw_conf is not None else 0.5
-                obscured = bool(parsed.get("is_obscured", False)) or text in ("...", "")
-                if text:
-                    return {
-                        "text": text,
-                        "confidence": max(0.0, min(1.0, conf)),
-                        "is_obscured": obscured,
-                        "model": model,
-                    }
-            except (ValueError, TypeError):
-                # Never promote malformed/unstructured ASR responses to high confidence.
-                return {
-                    "text": raw,
-                    "confidence": 0.45,
-                    "is_obscured": True,
-                    "model": model,
-                }
+            res = _parse_asr_body(body, model)
+            if res:
+                return res
         return None
 
     return await asyncio.to_thread(_call)
@@ -193,6 +226,71 @@ async def transcribe_audio_with_gemini(
     return res["text"] if res else None
 
 
+def _tts_payload(text: str, language_hint: str) -> dict:
+    voice_name = {"ta": "Kore", "hinglish": "Puck", "hi": "Aoede"}.get(language_hint, "Aoede")
+    return {
+        "contents": [{"role": "user", "parts": [{"text": text.strip()}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {"voiceName": voice_name}
+                }
+            },
+        },
+    }
+
+def _tts_audio(body: dict) -> Optional[bytes]:
+    for cand in body.get("candidates", []):
+        for part in cand.get("content", {}).get("parts", []):
+            inline = part.get("inlineData") or part.get("inline_data") or {}
+            b64 = inline.get("data")
+            if not b64:
+                continue
+            raw_audio = base64.b64decode(b64)
+            mime = str(inline.get("mimeType") or inline.get("mime_type") or "").lower()
+            if "wav" in mime or raw_audio[:4] == b"RIFF":
+                return raw_audio
+            return pcm16_to_wav(raw_audio, sample_rate=24000, channels=1)
+    return None
+
+
+_VERTEX_CREDS = None
+
+
+def _get_vertex_credentials():
+    global _VERTEX_CREDS
+    if _VERTEX_CREDS is None:
+        import google.auth
+        _VERTEX_CREDS, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    return _VERTEX_CREDS
+
+
+def _vertex_generate(
+    payload: dict,
+    *,
+    project: Optional[str] = None,
+    location: Optional[str] = None,
+    model: Optional[str] = None,
+    timeout: int = 45,
+) -> dict:
+    from google.auth.transport.requests import AuthorizedSession
+
+    credentials = _get_vertex_credentials()
+    proj = project or config.VERTEX_TTS_PROJECT
+    loc = location or config.VERTEX_TTS_LOCATION
+    mod = model or config.VERTEX_TTS_MODEL
+    host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+    url = (
+        f"https://{host}/v1/projects/{proj}/locations/{loc}"
+        f"/publishers/google/models/{mod}:generateContent"
+    )
+    with AuthorizedSession(credentials) as client:
+        response = client.post(url, json=payload, timeout=timeout)
+        response.raise_for_status()
+        return response.json()
+
+
 async def synthesize_speech_with_gemini(
     text: str,
     language_hint: str = "hi",
@@ -204,18 +302,7 @@ async def synthesize_speech_with_gemini(
     if not GEMINI_CONFIGURED or not GEMINI_API_KEY.strip() or not text.strip():
         return None
 
-    voice_name = {"ta": "Kore", "hinglish": "Puck", "hi": "Aoede"}.get(language_hint, "Aoede")
-    payload = {
-        "contents": [{"parts": [{"text": text.strip()}]}],
-        "generationConfig": {
-            "responseModalities": ["AUDIO"],
-            "speechConfig": {
-                "voiceConfig": {
-                    "prebuiltVoiceConfig": {"voiceName": voice_name}
-                }
-            },
-        },
-    }
+    payload = _tts_payload(text, language_hint)
 
     def _call() -> Optional[bytes]:
         models = tuple(dict.fromkeys((GEMINI_TTS_MODEL, "gemini-3.8-flash-tts")))
@@ -225,17 +312,9 @@ async def synthesize_speech_with_gemini(
                 continue
             if idx > 0:
                 logger.info("Gemini TTS fell back from %s to %s", models[0], tts_model)
-            for cand in body.get("candidates", []):
-                for part in cand.get("content", {}).get("parts", []):
-                    inline = part.get("inlineData") or part.get("inline_data") or {}
-                    b64 = inline.get("data")
-                    if not b64:
-                        continue
-                    raw_audio = base64.b64decode(b64)
-                    mime = str(inline.get("mimeType") or inline.get("mime_type") or "").lower()
-                    if "wav" in mime or raw_audio[:4] == b"RIFF":
-                        return raw_audio
-                    return pcm16_to_wav(raw_audio, sample_rate=24000, channels=1)
+            audio = _tts_audio(body)
+            if audio:
+                return audio
         return None
 
     return await asyncio.to_thread(_call)
@@ -274,6 +353,17 @@ async def synthesize_speech_with_fallback(
     2. If Gemini fails, is quota-exhausted (HTTP 429), or missing, fall back to neural edge-tts.
     Returns (audio_bytes, media_type).
     """
+    if config.VERTEX_TTS_PROJECT:
+        try:
+            spoken = format_tts_text(text, language_hint)
+            body = await asyncio.to_thread(_vertex_generate, _tts_payload(spoken, language_hint))
+            audio = _tts_audio(body)
+            return (audio, "audio/wav") if audio else None
+        except Exception as exc:
+            logger.warning("Vertex TTS failed (%s, HTTP %s)", type(exc).__name__,
+                           getattr(getattr(exc, "response", None), "status_code", None))
+            return None  # Browser fallback; do not send caller text to another provider.
+
     try:
         wav = await synthesize_speech_with_gemini(text, language_hint=language_hint)
         if wav:

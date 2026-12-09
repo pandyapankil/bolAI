@@ -52,6 +52,23 @@ def ask_service(lang: str) -> str:
     return "Aapko ride, khana, ya kagaz mein se kya chahiye?"
 
 
+def service_obscured_retry(lang: str) -> str:
+    """First unclear/low-confidence service utterance -> short clarification."""
+    if lang == "ta":
+        return "மன்னிக்கவும், தெளிவாக புரியவில்லை.\nசவாரி, உணவு, அல்லது ரேஷன் கார்டு — எது வேண்டும்?"
+    if lang == "hinglish":
+        return "Samajh nahi aaya.\nRide, food, ya ration card — kya chahiye?"
+    return "Thoda samajh nahi aaya.\nRide, khana, ya kagaz — kya chahiye?"
+
+
+def service_choice_labels(lang: str) -> list[str]:
+    if lang == "ta":
+        return ["சவாரி", "உணவு", "ரேஷன் அட்டை"]
+    if lang == "hinglish":
+        return ["Ride", "Food", "Ration card"]
+    return ["Ride", "Khana", "Ration card"]
+
+
 # ---------------------------------------------------------------------------
 # Ride flow
 # ---------------------------------------------------------------------------
@@ -163,27 +180,33 @@ def ride_confirm_read_back(pickup: str, destination: str, ride_type: str, fare: 
     )
 
 
-def ride_booked(driver: str, plate: str, eta: int, lang: str) -> str:
+def ride_booked(driver: str, plate: str, eta: int, lang: str, fare: int | None = None) -> str:
     plate_spoken = chars_spaced(plate)
     if lang == "ta":
+        receipt_line = f"\nரசீது அனுப்பப்பட்டது, கட்டணம் {format_amount(fare)}." if fare is not None else "\nரசீது அனுப்பப்பட்டது."
         return (
             f"முன்பதிவு முடிந்தது!\n"
             f"ஓட்டுநர் {driver} வருகிறார்.\n"
             f"வண்டி எண்: {plate_spoken}.\n"
             f"{eta} நிமிடத்தில் வருவார்."
+            f"{receipt_line}"
         )
     if lang == "hinglish":
+        receipt_line = f"\nReceipt SMS bhej diya, fare {format_amount(fare)}." if fare is not None else "\nReceipt SMS bhej diya."
         return (
             f"Booked!\n"
             f"Driver {driver} aa rahe hain.\n"
             f"Plate: {plate_spoken}.\n"
             f"{format_eta(eta)} mein aayenge."
+            f"{receipt_line}"
         )
+    receipt_line = f"\nReceipt SMS bhej diya hai, kiraya {format_amount(fare)}." if fare is not None else "\nReceipt SMS bhej diya hai."
     return (
         f"Booking ho gayi!\n"
         f"Driver {driver} aa rahe hain.\n"
         f"Gaadi ka number: {plate_spoken}.\n"
         f"{format_eta(eta)} mein aayenge."
+        f"{receipt_line}"
     )
 
 

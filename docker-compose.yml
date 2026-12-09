@@ -7,6 +7,12 @@ services:
       - bolai_data:/app/data
     environment:
       - BOLAI_DB_PATH=/app/data/bolai.db
+      - VERTEX_TTS_PROJECT=${VERTEX_TTS_PROJECT:-}
+      - VERTEX_TTS_LOCATION=${VERTEX_TTS_LOCATION:-global}
+      - VERTEX_TTS_MODEL=${VERTEX_TTS_MODEL:-gemini-2.5-flash-tts}
+      - VERTEX_ASR_PROJECT=${VERTEX_ASR_PROJECT:-}
+      - VERTEX_ASR_LOCATION=${VERTEX_ASR_LOCATION:-global}
+      - VERTEX_ASR_MODEL=${VERTEX_ASR_MODEL:-gemini-3.5-flash-lite}
       # Gemini Voice ASR / TTS / Live models
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
@@ -22,7 +28,7 @@ services:
       # Security & greeting flags
       - ADMIN_API_TOKEN=${ADMIN_API_TOKEN:-}
       - SESSION_TOKEN_SECRET=${SESSION_TOKEN_SECRET:-}
-      - SPEC_STRICT_GREETING=${SPEC_STRICT_GREETING:-false}
+      - SPEC_STRICT_GREETING=${SPEC_STRICT_GREETING:-true}
     restart: unless-stopped
 
 volumes:

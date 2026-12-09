@@ -483,6 +483,32 @@ async def twilio_stream_ws(websocket: WebSocket):
                     # Stale or unknown mark after buffer clear; ignore safely.
                     continue
 
+            elif event == "dtmf":
+                digit = str(data.get("dtmf", {}).get("digit") or "").strip()
+                if digit and session_id and not awaiting_goodbye:
+                    if silence_timer:
+                        silence_timer.cancel()
+                    if interruption.is_playing:
+                        await interruption.interrupt()
+                    if bridge:
+                        res = await bridge.handle_transcription(digit, confidence=1.0)
+                    else:
+                        res = sm.process_turn(session_id, digit, confidence=1.0)
+                    if res:
+                        if res.call_ended:
+                            awaiting_goodbye = True
+                            goodbye_done_event.clear()
+                            await clear_twilio_buffer()
+                            if bridge and bridge.is_connected:
+                                interruption.start_playback()
+                                await bridge.speak_text(res.reply)
+                            goodbye_task = asyncio.create_task(_finalize_goodbye_and_close())
+                        elif bridge and bridge.is_connected:
+                            interruption.start_playback()
+                            await bridge.speak_text(res.reply)
+                        elif silence_timer:
+                            silence_timer.start()
+
             elif event == "stop":
                 if silence_timer:
                     silence_timer.cancel()

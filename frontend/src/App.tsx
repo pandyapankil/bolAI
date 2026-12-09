@@ -180,7 +180,6 @@ function cleanTextForSpeech(text: string, lang: string = 'hi'): string {
     .replace(/\[DEMO Receipt\]/gi, '')
   if (lang === 'ta') {
     out = out
-      .replace(/Namaste!\s*/gi, '')
       .replace(/\btwo roti\b/gi, 'இரண்டு ரொட்டி')
       .replace(/\bcurd rice\b/gi, 'தயிர் சாதம்')
       .replace(/\bpani puri\b/gi, 'பானி பூரி')
@@ -196,8 +195,6 @@ function cleanTextForSpeech(text: string, lang: string = 'hi'): string {
       .replace(/\bOrder\b/gi, 'ஆர்டர்')
       .replace(/\bconfirm\b/gi, 'உறுதி')
       .replace(/\bDelivery\b/gi, 'டெலிவரி')
-  } else {
-    out = out.replace(/வணக்கம்!\s*/g, '')
   }
 
   const rupeeUnit = lang === 'hi' ? 'रुपये' : lang === 'ta' ? 'ரூபாய்' : 'rupees'
@@ -241,6 +238,13 @@ export default function App() {
   const [customPhone, setCustomPhone] = useState('+919810099999')
   const [silenceCount, setSilenceCount] = useState(0)
   const [interruptLatency, setInterruptLatency] = useState<number | null>(null)
+  const [replyLatency, setReplyLatency] = useState<{
+    vadTailMs: number
+    asrMs: number
+    dialogueMs: number
+    ttsPlayMs: number
+    firstAudibleMs: number
+  } | null>(null)
   const [lastGuardrail, setLastGuardrail] = useState<GuardrailEvent | null>(null)
   const [callElapsedSec, setCallElapsedSec] = useState(0)
 
@@ -248,6 +252,8 @@ export default function App() {
   const [ttsEnabled, setTtsEnabled] = useState(true)
   const [autoSilenceEnabled, setAutoSilenceEnabled] = useState(true)
   const [cloudVoiceEnabled, setCloudVoiceEnabled] = useState(true)
+  const [cloudAsrEnabled, setCloudAsrEnabled] = useState(true)
+  const [asrFallbackOffer, setAsrFallbackOffer] = useState(false)
   const [handsFreeMic, setHandsFreeMic] = useState(false)
   const [showQaTools, setShowQaTools] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
@@ -269,6 +275,7 @@ export default function App() {
   const autoListenTimerRef = useRef<number | null>(null)
   const vadHasSpokenRef = useRef<boolean>(false)
   const manualMicStopRef = useRef<boolean>(false)
+  const lastSpeechAtRef = useRef<number>(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioUrlRef = useRef<string | null>(null)
   const speakAbortRef = useRef<AbortController | null>(null)
@@ -284,7 +291,12 @@ export default function App() {
   const autoSilenceEnabledRef = useRef<boolean>(true)
   const isListeningRef = useRef<boolean>(false)
   const isTranscribingRef = useRef<boolean>(false)
-  const sendTurnRef = useRef<(txt: string, conf?: number, obscured?: boolean) => Promise<void>>(async () => {})
+  const sendTurnRef = useRef<(
+    txt: string,
+    conf?: number,
+    obscured?: boolean,
+    timing?: { endOfSpeechAt: number; audioSubmittedAt: number; transcriptReceivedAt: number },
+  ) => Promise<void>>(async () => {})
   const triggerSilenceRef = useRef<() => Promise<void>>(async () => {})
   const startListeningRef = useRef<() => Promise<void>>(async () => {})
 
@@ -406,10 +418,21 @@ export default function App() {
     return lat
   }, [stopAllAudio])
 
-  const speakReply = useCallback((text: string, lang: string, callEnded: boolean) => {
+  const speakReply = useCallback((
+    text: string,
+    lang: string,
+    callEnded: boolean,
+    onFirstAudible?: () => void,
+  ) => {
     clearSilenceCountdown()
     stopAllAudio()
     const myGen = ++speechGenRef.current
+    let audibleRecorded = false
+    const markAudible = () => {
+      if (audibleRecorded || myGen !== speechGenRef.current) return
+      audibleRecorded = true
+      onFirstAudible?.()
+    }
 
     const finishAgentSpeech = () => {
       if (myGen !== speechGenRef.current) return
@@ -434,11 +457,13 @@ export default function App() {
     }
 
     if (!ttsEnabled) {
+      markAudible()
       finishAgentSpeech()
       return
     }
     const spoken = cleanTextForSpeech(text, lang)
     if (!spoken) {
+      markAudible()
       finishAgentSpeech()
       return
     }
@@ -446,6 +471,7 @@ export default function App() {
     const playBrowserTts = () => {
       if (myGen !== speechGenRef.current) return
       if (!ttsSupported) {
+        markAudible()
         finishAgentSpeech()
         return
       }
@@ -458,7 +484,10 @@ export default function App() {
       if (match) utt.voice = match
 
       utt.onstart = () => {
-        if (myGen === speechGenRef.current) setIsSpeaking(true)
+        if (myGen === speechGenRef.current) {
+          setIsSpeaking(true)
+          markAudible()
+        }
       }
       utt.onend = () => {
         finishAgentSpeech()
@@ -483,6 +512,9 @@ export default function App() {
           audioUrlRef.current = url
           const audio = new Audio(url)
           audioRef.current = audio
+          audio.onplaying = () => {
+            if (myGen === speechGenRef.current) markAudible()
+          }
           audio.onended = () => {
             if (audioUrlRef.current === url) {
               URL.revokeObjectURL(url)
@@ -499,7 +531,9 @@ export default function App() {
             setIsSpeaking(false)
             playBrowserTts()
           }
-          audio.play().catch(() => {
+          audio.play().then(() => {
+            if (myGen === speechGenRef.current) markAudible()
+          }).catch(() => {
             if (myGen !== speechGenRef.current) return
             setIsSpeaking(false)
             playBrowserTts()
@@ -560,9 +594,11 @@ export default function App() {
     setMessages([])
     setSilenceCount(0)
     setInterruptLatency(null)
+    setReplyLatency(null)
     setLastGuardrail(null)
     setCallElapsedSec(0)
     setVoiceError(null)
+    setAsrFallbackOffer(false)
     const phoneToCall = selectedPersona.isNew ? customPhone : selectedPersona.phone
     const r = await api.startCall(phoneToCall)
     sessionIdRef.current = r.session_id
@@ -577,6 +613,7 @@ export default function App() {
 
   const endCall = useCallback((preserveGoodbyeAudio = false) => {
     clearSilenceCountdown()
+    clearAutoListenTimer()
     stopCaptureNow()
     if (!preserveGoodbyeAudio) {
       stopAllAudio()
@@ -586,9 +623,14 @@ export default function App() {
     setCallActive(false)
     setSessionId(null)
     setSession(null)
-  }, [clearSilenceCountdown, stopCaptureNow, stopAllAudio])
+  }, [clearSilenceCountdown, clearAutoListenTimer, stopCaptureNow, stopAllAudio])
 
-  const sendTurnText = useCallback(async (rawText: string, overrideConf?: number, overrideObscured?: boolean) => {
+  const sendTurnText = useCallback(async (
+    rawText: string,
+    overrideConf?: number,
+    overrideObscured?: boolean,
+    timing?: { endOfSpeechAt: number; audioSubmittedAt: number; transcriptReceivedAt: number },
+  ) => {
     const sid = sessionIdRef.current
     if (!sid || !rawText.trim()) return
     clearSilenceCountdown()
@@ -603,13 +645,27 @@ export default function App() {
     const conf = overrideConf ?? confidence
     const obscured = overrideObscured ?? isObscured
     addMsg('caller', `${text}${obscured ? ' [obscured]' : ''}${conf < 0.7 ? ` [conf:${conf.toFixed(2)}]` : ''}`)
+    const turnReqAt = performance.now()
+    const endOfSpeechAt = timing?.endOfSpeechAt ?? turnReqAt
+    const audioSubmittedAt = timing?.audioSubmittedAt ?? endOfSpeechAt
+    const transcriptReceivedAt = timing?.transcriptReceivedAt ?? turnReqAt
     const r = await api.sendTurn(sid, text, conf, obscured)
     if (sessionIdRef.current !== sid) return
+    const turnRespAt = performance.now()
     setSession(r.session)
     if (r.guardrail) setLastGuardrail(r.guardrail)
     else if (r.receipt) setLastGuardrail(null)
     addMsg('agent', r.reply)
-    speakReply(r.reply, r.session.language, r.call_ended)
+    speakReply(r.reply, r.session.language, r.call_ended, () => {
+      const firstAudibleAt = performance.now()
+      setReplyLatency({
+        vadTailMs: Math.max(0, Math.round(audioSubmittedAt - endOfSpeechAt)),
+        asrMs: Math.max(0, Math.round(transcriptReceivedAt - audioSubmittedAt)),
+        dialogueMs: Math.max(0, Math.round(turnRespAt - turnReqAt)),
+        ttsPlayMs: Math.max(0, Math.round(firstAudibleAt - turnRespAt)),
+        firstAudibleMs: Math.max(0, Math.round(firstAudibleAt - endOfSpeechAt)),
+      })
+    })
     if (r.receipt) refreshDashboard()
     if (r.call_ended) {
       endCall(true)
@@ -665,6 +721,7 @@ export default function App() {
   const startListening = useCallback(async () => {
     if (!sessionIdRef.current || isListeningRef.current || isTranscribingRef.current) return
     setVoiceError(null)
+    setAsrFallbackOffer(false)
     clearAutoListenTimer()
 
     // Barge-in immediately if agent is speaking when caller starts speaking/listening
@@ -677,7 +734,7 @@ export default function App() {
     const activeSid = sessionIdRef.current
     if (!activeSid) return
 
-    const useGeminiMic = Boolean(status?.gemini_configured && cloudVoiceEnabled)
+    const useGeminiMic = Boolean((status?.vertex_asr_selected || status?.gemini_configured) && cloudVoiceEnabled && cloudAsrEnabled)
     if (!useGeminiMic && speechRecSupported) {
       const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       const rec = new SR()
@@ -685,12 +742,17 @@ export default function App() {
       rec.interimResults = true
       rec.continuous = false
 
+      let srSpeechEndedAt = 0
       rec.onspeechstart = () => {
+        srSpeechEndedAt = 0
         clearSilenceCountdown()
         setVadSpeechDetected(true)
         if (ttsSupported && window.speechSynthesis.speaking) {
           stopSpeechNow()
         }
+      }
+      rec.onspeechend = () => {
+        srSpeechEndedAt = performance.now()
       }
       rec.onresult = (event: any) => {
         if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid) return
@@ -710,10 +772,16 @@ export default function App() {
         }
         setInterimText(interim)
         if (finalTx.trim()) {
+          const transcriptAt = performance.now()
+          const endAt = srSpeechEndedAt || transcriptAt
           setInterimText('')
           setIsListening(false)
           setVadSpeechDetected(false)
-          sendTurnRef.current(finalTx.trim(), finalConf)
+          sendTurnRef.current(finalTx.trim(), finalConf, undefined, {
+            endOfSpeechAt: endAt,
+            audioSubmittedAt: endAt,
+            transcriptReceivedAt: transcriptAt,
+          })
         }
       }
       rec.onerror = (ev: any) => {
@@ -790,6 +858,7 @@ export default function App() {
           const startedAt = performance.now()
           let noiseFloor = 0.012
           let lastSpeechAt = startedAt
+          lastSpeechAtRef.current = startedAt
 
           vadIntervalRef.current = window.setInterval(() => {
             if (myCaptureGen !== captureGenRef.current || mr.state !== 'recording') return
@@ -817,6 +886,7 @@ export default function App() {
                 clearSilenceCountdown()
               }
               lastSpeechAt = now
+              lastSpeechAtRef.current = now
             } else {
               // Slowly track ambient noise floor while silent before speech
               if (!vadHasSpokenRef.current) {
@@ -853,7 +923,8 @@ export default function App() {
         setIsListening(false)
         if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid) return
 
-        const shouldTranscribe = vadHasSpokenRef.current || manualMicStopRef.current
+        const hadVadSpeech = vadHasSpokenRef.current
+        const shouldTranscribe = hadVadSpeech || manualMicStopRef.current
         vadHasSpokenRef.current = false
         manualMicStopRef.current = false
         if (!shouldTranscribe) return
@@ -861,20 +932,35 @@ export default function App() {
         const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
         if (blob.size === 0) return
 
+        const audioSubmittedAt = performance.now()
+        const endOfSpeechAt = hadVadSpeech && lastSpeechAtRef.current > 0
+          ? Math.min(audioSubmittedAt, lastSpeechAtRef.current)
+          : audioSubmittedAt
+
         const ctrl = new AbortController()
         asrAbortRef.current = ctrl
         setIsTranscribing(true)
         try {
           const res = await api.transcribeAudio(blob, sessionLangRef.current, ctrl.signal)
           if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid || ctrl.signal.aborted) return
+          const transcriptReceivedAt = performance.now()
           if (res.text) {
-            await sendTurnRef.current(res.text, res.confidence, res.is_obscured)
+            await sendTurnRef.current(res.text, res.confidence, res.is_obscured, {
+              endOfSpeechAt,
+              audioSubmittedAt,
+              transcriptReceivedAt,
+            })
           } else if (handsFreeMicRef.current && sessionIdRef.current === activeSid) {
             startListeningRef.current()
           }
         } catch {
           if (myCaptureGen !== captureGenRef.current || ctrl.signal.aborted) return
-          setVoiceError('Could not catch speech — speak again or type below.')
+          setAsrFallbackOffer(speechRecSupported)
+          setVoiceError(
+            speechRecSupported
+              ? 'Cloud speech recognition failed — speak again, type below, or switch to browser mic.'
+              : 'Could not catch speech — speak again or type below.'
+          )
           if (handsFreeMicRef.current && sessionIdRef.current === activeSid) {
             if (autoSilenceEnabledRef.current) startSilenceCountdown()
           }
@@ -892,13 +978,14 @@ export default function App() {
       setHandsFreeMic(false)
       setVoiceError('Microphone permission denied or unavailable — switched to manual/text mode.')
     }
-  }, [status, cloudVoiceEnabled, speechRecSupported, ttsSupported, isSpeaking, clearAutoListenTimer, clearSilenceCountdown, stopSpeechNow, stopVadMonitor, startSilenceCountdown])
+  }, [status, cloudVoiceEnabled, cloudAsrEnabled, speechRecSupported, ttsSupported, isSpeaking, clearAutoListenTimer, clearSilenceCountdown, stopSpeechNow, stopVadMonitor, startSilenceCountdown])
 
   startListeningRef.current = startListening
 
   const toggleMic = async () => {
     if (!callActive) return
     setVoiceError(null)
+    setAsrFallbackOffer(false)
     clearSilenceCountdown()
 
     if (isListening) {
@@ -961,33 +1048,55 @@ export default function App() {
   return (
     <div className="bolai-root" style={style.root}>
       {/* Voice & Key Status Banner */}
-      <div style={style.banner(Boolean(status?.gemini_configured))}>
+      <div style={style.banner(Boolean(status?.vertex_tts_selected || status?.vertex_asr_selected || status?.gemini_configured))}>
         <span
           aria-hidden="true"
           style={{
             width: 7, height: 7, borderRadius: '50%', display: 'inline-block',
-            background: status?.gemini_configured ? C.green : (speechRecSupported && ttsSupported ? C.green : C.amber),
+            background: (status?.vertex_tts_selected || status?.vertex_asr_selected || status?.gemini_configured)
+              ? C.green
+              : (speechRecSupported && ttsSupported ? C.green : C.amber),
           }}
         />
         <span style={{ fontWeight: 600, color: C.text }}>
-          {status?.gemini_configured && status?.twilio_configured
-            ? 'Gemini Voice Active · Twilio PSTN Configured (Unverified)'
+          {(status?.vertex_tts_selected || status?.vertex_asr_selected) && cloudVoiceEnabled
+            ? `Vertex AI Browser Voice (${status?.vertex_asr_selected && cloudAsrEnabled ? "Vertex ASR" : "Browser ASR"} + ${status?.vertex_tts_selected ? "Native HI/TA TTS" : "Neural TTS"})`
+            : status?.handset_ready
+            ? 'Gemini Voice Active · Twilio Handset PSTN Configured (Unverified)'
             : status?.gemini_configured && cloudVoiceEnabled
-              ? 'Gemini Cloud Voice Active (Gemini ASR + Native HI/TA TTS)'
+              ? `Gemini Cloud Voice Active (${cloudAsrEnabled ? 'Gemini ASR' : 'Browser ASR'} + Native HI/TA TTS)`
               : 'Keyless Voice Mode (Neural TTS · Browser Mic ASR · Zero API Keys)'}
         </span>
         <span style={{ color: C.muted }}>
-          {status?.twilio_configured
-            ? 'Twilio Configured (Unverified PSTN)'
-            : status?.gemini_configured
-              ? 'Gemini Key Configured (SMS stays in simulator)'
-              : 'Add GEMINI_API_KEY in .env for Gemini Live Cloud ASR/TTS'}
+          {status?.handset_ready
+            ? 'Handset PSTN Ready (Unverified)'
+            : status?.twilio_configured
+              ? 'Twilio creds set — handset bridge needs GEMINI_API_KEY'
+              : (status?.vertex_tts_selected || status?.vertex_asr_selected)
+                ? 'GCP IAM ADC · Zero API Keys (Browser voice ready · Handset off)'
+                : status?.gemini_configured
+                  ? 'Gemini Key Configured (SMS stays in simulator)'
+                  : 'Browser Voice + Neural TTS active (Zero API Keys)'}
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' as const, color: C.muted }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
             <input type="checkbox" checked={cloudVoiceEnabled} onChange={e => setCloudVoiceEnabled(e.target.checked)} />
-            {status?.gemini_configured ? 'Gemini Voice' : 'Neural TTS'}
+            {(status?.vertex_tts_selected || status?.vertex_asr_selected) ? 'Vertex AI Voice' : status?.gemini_configured ? 'Gemini Voice' : 'Neural TTS'}
           </label>
+          {(status?.vertex_asr_selected || status?.gemini_configured) && cloudVoiceEnabled && speechRecSupported && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }} title="Toggle between Cloud ASR upload and browser Web Speech API">
+              <input
+                type="checkbox"
+                checked={cloudAsrEnabled}
+                onChange={e => {
+                  setCloudAsrEnabled(e.target.checked)
+                  setAsrFallbackOffer(false)
+                  setVoiceError(null)
+                }}
+              />
+              Cloud ASR
+            </label>
+          )}
           <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
             <input type="checkbox" checked={handsFreeMic} onChange={e => {
               setHandsFreeMic(e.target.checked)
@@ -1115,8 +1224,15 @@ export default function App() {
               <span>Call & Voice Controls</span>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 {silenceCount > 0 && <span className="bolai-tabular" style={style.tag(C.amber)}>Silence ×{silenceCount}</span>}
-                {showQaTools && interruptLatency !== null && (
-                  <span className="bolai-tabular" style={style.tag(C.slate)}>Client stop {interruptLatency}ms</span>
+                {interruptLatency !== null && (
+                  <span
+                    data-testid="bargein-latency-pill"
+                    className="bolai-tabular"
+                    style={style.tag(C.slate)}
+                    title="Local client playback-stop command latency (not response latency)"
+                  >
+                    Barge-in stop {interruptLatency}ms
+                  </span>
                 )}
               </div>
             </div>
@@ -1195,8 +1311,43 @@ export default function App() {
               </div>
             )}
 
+            {replyLatency && (
+              <div
+                data-testid="reply-latency-pill"
+                className="bolai-tabular"
+                style={{ marginTop: 5, fontSize: 10, color: C.muted, display: 'flex', gap: 8, flexWrap: 'wrap' as const }}
+                title="Caller-experienced latency from end of speech to first audible agent playback"
+              >
+                <span>
+                  <strong style={{ color: C.text }}>First audible reply:</strong> {replyLatency.firstAudibleMs}ms
+                </span>
+                <span>VAD pause {replyLatency.vadTailMs}ms</span>
+                <span>ASR {replyLatency.asrMs}ms</span>
+                <span>Turn {replyLatency.dialogueMs}ms</span>
+                <span>TTS+Play {replyLatency.ttsPlayMs}ms</span>
+              </div>
+            )}
+
             {voiceError && (
-              <div style={{ marginTop: 5, fontSize: 11, color: C.red }}>{voiceError}</div>
+              <div style={{ marginTop: 5, fontSize: 11, color: C.red, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+                <span>{voiceError}</span>
+                {asrFallbackOffer && speechRecSupported && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudAsrEnabled(false)
+                      setAsrFallbackOffer(false)
+                      setVoiceError(null)
+                    }}
+                    style={{
+                      fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 6,
+                      border: `1px solid ${C.border}`, background: '#FFFFFF', color: C.text, cursor: 'pointer',
+                    }}
+                  >
+                    Use browser mic
+                  </button>
+                )}
+              </div>
             )}
             {interimText && (
               <div style={{ marginTop: 5, fontSize: 11, color: C.amber }}>

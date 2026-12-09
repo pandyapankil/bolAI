@@ -117,12 +117,22 @@ async def startup():
 
 @app.get("/api/status")
 def api_status():
+    st = config.compute_runtime_status(
+        gemini_configured=bool(config.GEMINI_CONFIGURED),
+        vertex_tts_selected=bool(config.VERTEX_TTS_PROJECT),
+        vertex_asr_selected=bool(config.VERTEX_ASR_PROJECT or config.VERTEX_TTS_PROJECT),
+        twilio_configured=bool(config.TWILIO_CONFIGURED),
+    )
     return {
-        "gemini_configured": config.GEMINI_CONFIGURED,
-        "twilio_configured": config.TWILIO_CONFIGURED,
+        "vertex_tts_selected": st["vertex_tts_selected"],
+        "vertex_asr_selected": st["vertex_asr_selected"],
+        "gemini_configured": st["gemini_configured"],
+        "twilio_configured": st["twilio_configured"],
+        "browser_voice_ready": st["browser_voice_ready"],
+        "handset_ready": st["handset_ready"],
         "enable_real_sms": config.ENABLE_REAL_SMS,
-        "mode": config.MODE,
-        "banner_text": config.BANNER_TEXT,
+        "mode": st["mode"],
+        "banner_text": st["banner_text"],
         "callers": [
             {"name": c.name, "phone": c.phone, "language": c.lang_code}
             for c in all_callers()
@@ -220,10 +230,11 @@ async def api_voice_transcribe(
     Key-gated Gemini audio transcription fallback for browser MediaRecorder.
     Browser Web Speech API handles zero-key voice directly on the client.
     """
-    if not config.GEMINI_CONFIGURED:
+    vertex_asr = bool(config.VERTEX_ASR_PROJECT or config.VERTEX_TTS_PROJECT)
+    if not vertex_asr and not config.GEMINI_CONFIGURED:
         raise HTTPException(
             status_code=503,
-            detail="GEMINI_API_KEY not configured — use browser speech recognition or set GEMINI_API_KEY",
+            detail="Neither Vertex AI nor GEMINI_API_KEY configured — use browser speech recognition",
         )
     _enforce_voice_rate_limit(request)
     audio_bytes = await audio.read(MAX_VOICE_UPLOAD_BYTES + 1)
@@ -237,6 +248,8 @@ async def api_voice_transcribe(
         language_hint=language,
     )
     if not res or not res.get("text"):
+        if vertex_asr:
+            raise HTTPException(status_code=502, detail="Vertex ASR failed — use browser speech recognition")
         raise HTTPException(status_code=422, detail="Could not transcribe audio")
     return res
 
@@ -256,6 +269,8 @@ async def api_voice_speak(request: Request, req: SpeakRequest):
         raise HTTPException(status_code=413, detail="Text exceeds 1000 character limit")
     res = await synthesize_speech_with_fallback(req.text, language_hint=req.language)
     if not res:
+        if config.VERTEX_TTS_PROJECT:
+            raise HTTPException(status_code=502, detail="Vertex TTS failed — use browser speech synthesis")
         if not config.GEMINI_CONFIGURED:
             raise HTTPException(
                 status_code=503,

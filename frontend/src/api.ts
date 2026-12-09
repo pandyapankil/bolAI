@@ -1,8 +1,12 @@
 const BASE = ''
 
 export interface StatusResponse {
+  vertex_tts_selected: boolean
+  vertex_asr_selected?: boolean
   gemini_configured: boolean
   twilio_configured: boolean
+  browser_voice_ready?: boolean
+  handset_ready?: boolean
   enable_real_sms?: boolean
   mode: string
   banner_text: string

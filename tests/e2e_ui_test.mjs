@@ -143,7 +143,7 @@ async function runE2ETests() {
     await waitForAgentSpeech(page, 'Ramesh Greeting')
 
     let chat = await getConversationText()
-    logStep('RAMESH_START', chat.includes('Namaste') && chat.includes('Ramesh') && !/[\u0B80-\u0BFF]/.test(chat), 'Greeting delivered to Ramesh with zero Tamil words')
+    logStep('RAMESH_START', chat.includes('Namaste! வணக்கம்!') && chat.includes('Ramesh'), 'Strict bilingual greeting delivered to Ramesh')
 
     await page.click('button:text-is("Auto book karna hai")')
     await waitForAgentSpeech(page, 'Ramesh Ask Pickup')

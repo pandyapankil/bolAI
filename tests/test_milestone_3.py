@@ -742,3 +742,110 @@ def test_twilio_stream_token_fails_closed_against_forged_64_hex(monkeypatch):
     assert th._verify_stream_token(valid) is False  # fail closed without stream_url
     assert th._verify_stream_token(valid, "wss://evil.com/ws/twilio-stream") is False
     assert th._verify_stream_token(valid, stream_url) is True
+
+def test_twilio_ws_dtmf_interrupts_and_selects_option(monkeypatch):
+    class FakeTwilioWs:
+        def __init__(self):
+            self._queue: asyncio.Queue = asyncio.Queue()
+            self.sent: list[dict] = []
+            self.closed = False
+            self.headers = {}
+            self.query_params = {}
+
+        async def accept(self):
+            return None
+
+        async def send_json(self, obj: dict):
+            self.sent.append(obj)
+
+        async def receive_text(self) -> str:
+            item = await self._queue.get()
+            if item is None:
+                from fastapi import WebSocketDisconnect
+                raise WebSocketDisconnect()
+            return item
+
+        async def close(self, code: int = 1000):
+            self.closed = True
+            await self._queue.put(None)
+
+    class FakeBridge:
+        def __init__(self, session, engine, on_audio_out=None, on_turn_result=None):
+            self.session = session
+            self.engine = engine
+            self.on_audio_out = on_audio_out
+            self.on_turn_result = on_turn_result
+            self.is_connected = False
+            self.last_error = None
+            self.spoken: list[str] = []
+            self.canceled = False
+            self._active_reply_id = None
+
+        async def connect(self) -> bool:
+            self.is_connected = True
+            return True
+
+        async def speak_text(self, text: str):
+            self.canceled = False
+            self.spoken.append(text)
+            if self.on_audio_out:
+                await self.on_audio_out(b"\x00\x10" * 60)
+            return len(self.spoken)
+
+        async def handle_transcription(self, recognized_text: str, confidence=None, is_obscured: bool = False):
+            res = self.engine.process_turn(self.session, recognized_text, confidence=confidence, is_obscured=is_obscured)
+            if self.on_turn_result:
+                await self.on_turn_result(res)
+            return res
+
+        def cancel_active_reply(self):
+            self.canceled = True
+
+        async def close(self):
+            self.is_connected = False
+
+    monkeypatch.setattr(th, "GeminiLiveBridge", FakeBridge)
+    created_bridges: list[FakeBridge] = []
+    orig_init = FakeBridge.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        created_bridges.append(self)
+
+    monkeypatch.setattr(FakeBridge, "__init__", tracking_init)
+
+    async def run():
+        ws = FakeTwilioWs()
+        task = asyncio.create_task(th.twilio_stream_ws(ws))
+
+        await ws._queue.put(json.dumps({
+            "event": "start",
+            "start": {"streamSid": "ST-DTMF", "customParameters": {"from": "+919810000001"}},
+        }))
+        await asyncio.sleep(0.03)
+        bridge = created_bridges[0]
+
+        # Move call into 2-landmark disambiguation step via voice
+        await bridge.handle_transcription("Auto book karna hai")
+        await bridge.handle_transcription("...", confidence=0.4, is_obscured=True)
+        await bridge.handle_transcription("...", confidence=0.4, is_obscured=True)
+        assert bridge.session.sub_step == "ask_pickup"
+
+        # Simulate handset DTMF key 1 pressed mid-playback -> must clear Twilio buffer and pick option 1
+        await ws._queue.put(json.dumps({
+            "event": "dtmf",
+            "streamSid": "ST-DTMF",
+            "dtmf": {"track": "inbound_track", "digit": "1"},
+        }))
+        await asyncio.sleep(0.03)
+
+        assert bridge.session.pickup == "Sai Baba Mandir"
+        assert bridge.session.sub_step == "ask_destination"
+        assert any(m.get("event") == "clear" for m in ws.sent)
+        assert any("jaana" in s.lower() or "destination" in s.lower() or "kahan" in s.lower() for s in bridge.spoken)
+
+        await ws._queue.put(json.dumps({"event": "stop"}))
+        await asyncio.sleep(0.02)
+        await task
+
+    asyncio.run(run())

@@ -27,11 +27,11 @@ def test_repeat_caller_vs_new_caller():
 
     res_ramesh = engine.start_call(RAMESH_PHONE)
     assert "Ramesh" in res_ramesh.reply
-    assert "Namaste!" in res_ramesh.reply and "வணக்கம்" not in res_ramesh.reply
+    assert res_ramesh.reply.startswith("Namaste! வணக்கம்!")
 
     res_lakshmi = engine.start_call(LAKSHMI_PHONE)
     assert "Lakshmi" in res_lakshmi.reply
-    assert "வணக்கம்!" in res_lakshmi.reply and "Namaste" not in res_lakshmi.reply
+    assert res_lakshmi.reply.startswith("Namaste! வணக்கம்!")
 
     res_new = engine.start_call(NEW_CALLER_PHONE)
     assert "naam" in res_new.reply.lower() or "பெயர்" in res_new.reply

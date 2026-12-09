@@ -209,11 +209,8 @@ def format_tts_text(text: str, lang: str = "hi") -> str:
     out = re.sub(r"\[SMS Receipt\]", "", text, flags=re.IGNORECASE)
     out = re.sub(r"\[DEMO Receipt\]", "", out, flags=re.IGNORECASE)
     if lang == "ta":
-        out = re.sub(r"Namaste!\s*", "", out, flags=re.IGNORECASE)
         for pattern, repl in _TAMIL_SPOKEN_LEXICON:
             out = pattern.sub(repl, out)
-    else:
-        out = re.sub(r"வணக்கம்!\s*", "", out)
 
     out = _PLATE_RE.sub(lambda m: chars_spaced(m.group(0)), out)
     out = _REF_RE.sub(lambda m: chars_spaced(m.group(0)), out)

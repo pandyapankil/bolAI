@@ -38,6 +38,14 @@ GEMINI_MODEL: str = _env("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GEMINI_TTS_MODEL: str = _env("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
 GEMINI_LIVE_MODEL: str = _env("GEMINI_LIVE_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
 
+# Setting a project opts browser TTS / ASR into Vertex AI using Application Default Credentials.
+VERTEX_TTS_PROJECT: str = _env("VERTEX_TTS_PROJECT")
+VERTEX_TTS_LOCATION: str = _env("VERTEX_TTS_LOCATION", "global")
+VERTEX_TTS_MODEL: str = _env("VERTEX_TTS_MODEL", "gemini-2.5-flash-tts")
+VERTEX_ASR_PROJECT: str = _env("VERTEX_ASR_PROJECT")
+VERTEX_ASR_LOCATION: str = _env("VERTEX_ASR_LOCATION", VERTEX_TTS_LOCATION)
+VERTEX_ASR_MODEL: str = _env("VERTEX_ASR_MODEL", GEMINI_MODEL)
+
 TWILIO_ACCOUNT_SID: str = _env("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN: str = _env("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER: str = _env("TWILIO_PHONE_NUMBER")
@@ -48,20 +56,66 @@ TWILIO_VALIDATE_SIGNATURE: bool = _env("TWILIO_VALIDATE_SIGNATURE", "false").low
 PUBLIC_BASE_URL: str = _env("PUBLIC_BASE_URL", "")
 ADMIN_API_TOKEN: str = _env("ADMIN_API_TOKEN", "")
 SESSION_TOKEN_SECRET: str = _env("SESSION_TOKEN_SECRET", "") or ADMIN_API_TOKEN or secrets.token_hex(32)
-SPEC_STRICT_GREETING: bool = _env("SPEC_STRICT_GREETING", "false").lower() == "true"
+SPEC_STRICT_GREETING: bool = _env("SPEC_STRICT_GREETING", "true").lower() == "true"
+
+
+def compute_runtime_status(
+    *,
+    gemini_configured: bool,
+    vertex_tts_selected: bool,
+    vertex_asr_selected: bool,
+    twilio_configured: bool,
+) -> dict:
+    """
+    Compute separate browser-voice and PSTN-handset readiness.
+    GeminiLiveBridge currently connects to Google AI Studio using GEMINI_API_KEY,
+    so Twilio + Vertex WITHOUT GEMINI_API_KEY is browser-ready but NOT handset-ready.
+    """
+    vertex_configured = vertex_tts_selected or vertex_asr_selected
+    browser_voice_ready = vertex_configured or gemini_configured
+    handset_ready = gemini_configured and twilio_configured
+    mode = (
+        "voice_ready" if handset_ready
+        else "vertex_voice" if vertex_configured
+        else "gemini_voice" if gemini_configured
+        else "text_simulation"
+    )
+    if handset_ready and vertex_configured:
+        banner = "Vertex AI Browser Voice & Twilio/Gemini Handset PSTN configured (transport unverified)"
+    elif handset_ready:
+        banner = "Gemini Voice & Twilio PSTN configured (transport unverified)"
+    elif vertex_configured and twilio_configured:
+        banner = "Vertex AI Browser Voice active (Twilio handset bridge requires GEMINI_API_KEY)"
+    elif vertex_configured:
+        banner = "Vertex AI Voice active (IAM ADC · Zero API Keys)"
+    elif gemini_configured:
+        banner = "Gemini Voice configured (Twilio optional)"
+    else:
+        banner = "Key not set — keyless voice mode active (add GEMINI_API_KEY in .env for Gemini Cloud)"
+    return {
+        "gemini_configured": gemini_configured,
+        "vertex_configured": vertex_configured,
+        "vertex_tts_selected": vertex_tts_selected,
+        "vertex_asr_selected": vertex_asr_selected,
+        "twilio_configured": twilio_configured,
+        "browser_voice_ready": browser_voice_ready,
+        "handset_ready": handset_ready,
+        "mode": mode,
+        "banner_text": banner,
+    }
+
 
 GEMINI_CONFIGURED: bool = bool(GEMINI_API_KEY)
+VERTEX_CONFIGURED: bool = bool(VERTEX_TTS_PROJECT or VERTEX_ASR_PROJECT)
 TWILIO_CONFIGURED: bool = bool(TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN and TWILIO_PHONE_NUMBER)
-MODE: str = (
-    "voice_ready" if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
-    else "gemini_voice" if GEMINI_CONFIGURED
-    else "text_simulation"
-)
 
-BANNER_TEXT: str = (
-    "Gemini Voice & Twilio PSTN configured (transport unverified)"
-    if (GEMINI_CONFIGURED and TWILIO_CONFIGURED)
-    else "Gemini Voice configured (Twilio optional)"
-    if GEMINI_CONFIGURED
-    else "Key not set — keyless voice mode active (add GEMINI_API_KEY in .env for Gemini Cloud)"
+_INITIAL_STATUS = compute_runtime_status(
+    gemini_configured=GEMINI_CONFIGURED,
+    vertex_tts_selected=bool(VERTEX_TTS_PROJECT),
+    vertex_asr_selected=bool(VERTEX_ASR_PROJECT or VERTEX_TTS_PROJECT),
+    twilio_configured=TWILIO_CONFIGURED,
 )
+BROWSER_VOICE_READY: bool = _INITIAL_STATUS["browser_voice_ready"]
+HANDSET_READY: bool = _INITIAL_STATUS["handset_ready"]
+MODE: str = _INITIAL_STATUS["mode"]
+BANNER_TEXT: str = _INITIAL_STATUS["banner_text"]

@@ -428,8 +428,34 @@ class DialogueEngine:
             session.sub_step = "ask_service"
             return self._reply_turn(T.ask_service(lang), session)
 
-        if low_conf and session.sub_step == "ask_service":
-            return self._reply_turn(T.ask_service(lang), session)
+        punctuation_only = not text.strip(" .,?!…-\t\n")
+        if (low_conf or punctuation_only) and session.sub_step in ("start", "ask_service"):
+            session.sub_step = "ask_service"
+            retries = session.slot_retry_counts.get("service", 0) + 1
+            session.slot_retry_counts["service"] = retries
+            guard = {
+                "kind": "low_conf_retry",
+                "label": "Low-Confidence Guard",
+                "detail": f"Unclear service request blocked (attempt {retries}) — clarifying intent",
+            }
+            if retries >= 2:
+                session.pending_choices = ["ride", "food", "paperwork"]
+                session.pending_slot = "service"
+                return self._reply_turn(
+                    T.confidence_retry_choices(T.service_choice_labels(lang), lang),
+                    session,
+                    guardrail=guard,
+                )
+            return self._reply_turn(T.service_obscured_retry(lang), session, guardrail=guard)
+
+        if session.sub_step == "ask_service":
+            choice_idx = nlu.parse_numbered_choice(text, ["ride", "food", "paperwork"])
+            if choice_idx is not None:
+                chosen_intent = ["ride", "food", "paperwork"][choice_idx]
+                session.slot_retry_counts.pop("service", None)
+                session.pending_choices = []
+                session.pending_slot = None
+                return self._start_intent(session, chosen_intent, "")
 
         return self._route_intent(session, text, confidence)
 
@@ -945,7 +971,7 @@ class DialogueEngine:
             session.state = DialogueState.COMPLETED
 
             ride = next(r for r in RIDES if r.type == session.ride_type)
-            booked_reply = T.ride_booked(DRIVER["name"], DRIVER["plate"], ride.eta_minutes, lang)
+            booked_reply = T.ride_booked(DRIVER["name"], DRIVER["plate"], ride.eta_minutes, lang, fare=ride.fare)
             receipt_text = T.receipt_ride(
                 DRIVER["name"], DRIVER["plate"],
                 session.pickup, session.destination,
@@ -969,7 +995,7 @@ class DialogueEngine:
                 },
                 "receipt_text": receipt_text,
             }
-            return self._reply_turn(booked_reply, session, receipt=receipt, sms=receipt_text)
+            return self._reply_turn(booked_reply, session, receipt=receipt, sms=receipt_text, call_ended=True)
 
         if nlu.is_negative(text):
             updated = self._apply_ride_correction(session, text)

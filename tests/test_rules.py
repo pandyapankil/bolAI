@@ -74,8 +74,14 @@ def test_hindi_uses_aap():
     assert "aap" in r.lower() or "ji" in r.lower()
 
 
-def test_all_greetings_have_namaste_vanakkam():
+def test_all_greetings_have_namaste_vanakkam(monkeypatch):
     import re
+    for lang in ("hi", "hinglish", "ta"):
+        assert T.greeting_known("Test", lang).startswith("Namaste! வணக்கம்!")
+        assert T.greeting_unknown(lang).startswith("Namaste! வணக்கம்!")
+
+    # Non-strict mode keeps greetings monolingual per caller language
+    monkeypatch.setattr(T.config, "SPEC_STRICT_GREETING", False)
     ta_re = re.compile(r"[\u0B80-\u0BFF]")
     for lang in ("hi", "hinglish"):
         assert "Namaste!" in T.greeting_known("Test", lang)
@@ -182,6 +188,8 @@ def test_all_templates_15_word_and_single_question_limits():
             T.greeting_known("Ramesh", lang),
             T.greeting_unknown(lang),
             T.ask_service(lang),
+            T.service_obscured_retry(lang),
+            T.confidence_retry_choices(T.service_choice_labels(lang), lang),
             T.ride_ask_pickup(lang),
             T.ride_ask_pickup_landmark(lang),
             T.ride_obscured_retry(lang),
@@ -193,6 +201,7 @@ def test_all_templates_15_word_and_single_question_limits():
             T.ride_quote_options(RIDES, lang),
             T.ride_confirm_read_back("Sai Baba Mandir", "Railway Station", "auto", 80, lang),
             T.ride_booked(DRIVER["name"], DRIVER["plate"], 6, lang),
+            T.ride_booked(DRIVER["name"], DRIVER["plate"], 6, lang, fare=80),
             T.already_booked(lang),
             T.food_ask_area(lang),
             T.food_list_restaurants(RESTAURANTS, lang),
@@ -563,7 +572,8 @@ def test_tamil_templates_have_clean_tamil_text():
     for txt in (
         T.ask_service("ta"),
         T.ride_confirm_read_back("Sai Baba Mandir", "Railway Station", "auto", 80, "ta"),
-        T.ride_booked("Suresh", "HR26 TK 4371", 6, "ta"),
+        T.service_obscured_retry("ta"),
+        T.ride_booked("Suresh", "HR26 TK 4371", 6, "ta", fare=80),
         T.food_ask_area("ta"),
         T.food_confirm_read_back("Sharmaji Ka Dhaba", [("thali", 120)], "Sai Baba Mandir", 120, 30, "ta"),
         T.food_ordered("Sharmaji Ka Dhaba", 30, "ta"),
@@ -628,3 +638,67 @@ def test_spec_strict_greeting_flag(monkeypatch):
     monkeypatch.setattr(T.config, "SPEC_STRICT_GREETING", True)
     assert T.greeting_known("Ramesh", "hi").startswith("Namaste! வணக்கம்!")
     assert T.greeting_unknown("ta").startswith("Namaste! வணக்கம்!")
+
+def test_vishal_unclear_first_turn_clarifies_and_successful_ride_ends_call():
+    from backend import db, session_manager as sm
+    from backend.dialogue.models import DialogueState
+
+    db.init_db()
+    db.reset_demo_data()
+
+    # 1. Unclear first turn from Vishal -> stays at service selection, NO helpline
+    session, greeting, _ = sm.get_or_start_session("+919810000003")
+    assert greeting.startswith("Namaste! வணக்கம்!")
+    assert session.language == "hinglish"
+
+    r_blur1 = sm.process_turn(session.session_id, "...", confidence=0.0, is_obscured=True)
+    assert r_blur1 is not None
+    assert "1 8 0 0" not in r_blur1.reply
+    assert session.state == DialogueState.GREETING
+    assert session.sub_step == "ask_service"
+    assert session.language == "hinglish"
+
+    # 2. Second unclear turn -> offers numbered choices; then clear intent still routes cleanly
+    r_blur2 = sm.process_turn(session.session_id, "...", confidence=0.3, is_obscured=True)
+    assert r_blur2 is not None
+    assert "1. Ride" in r_blur2.reply
+    assert "1 8 0 0" not in r_blur2.reply
+
+    # Can continue with spoken ride request OR numbered choice
+    r_ride = sm.process_turn(session.session_id, "Auto book karna hai", confidence=0.95)
+    assert r_ride is not None and session.active_flow == "ride_flow"
+
+    sm.process_turn(session.session_id, "Mandir", confidence=0.95)
+    sm.process_turn(session.session_id, "Metro", confidence=0.95)
+    sm.process_turn(session.session_id, "Metro nahi, Railway Station", confidence=0.95)
+    sm.process_turn(session.session_id, "Auto", confidence=0.95)
+    r_done = sm.process_turn(session.session_id, "Haan", confidence=0.95)
+
+    assert r_done is not None
+    assert r_done.call_ended is True
+    assert r_done.receipt is not None and r_done.sms is not None
+    assert "Suresh" in r_done.reply and "H R" in r_done.reply and "80" in r_done.reply
+    assert len(db.get_receipts()) == 1
+
+    # Session ended cleanly -> no silence callback or extra service menu afterwards
+    assert sm.process_silence(session.session_id) is None
+    assert db.get_callback_records() == []
+    assert db.get_dropped_session("+919810000003") is None
+
+
+def test_clear_unsupported_first_turn_still_routes_to_helpline():
+    engine = DialogueEngine()
+    res_start = engine.start_call("+919810000003")
+    r_un = engine.process_turn(res_start.session, "Mera bijli ka bill bharwana hai", confidence=0.95)
+    assert "1 8 0 0" in r_un.reply
+
+
+def test_second_miss_numbered_choice_selects_service():
+    engine = DialogueEngine()
+    s = engine.start_call("+919810000003").session
+    engine.process_turn(s, "...", confidence=0.0, is_obscured=True)
+    r2 = engine.process_turn(s, "...", confidence=0.2, is_obscured=True)
+    assert "1. Ride" in r2.reply
+    r3 = engine.process_turn(s, "1", confidence=1.0)
+    assert s.active_flow == "ride_flow"
+    assert "pickup" in r3.reply.lower()
