@@ -8,6 +8,7 @@ from typing import Optional, Callable, Awaitable
 from .dialogue.engine import DialogueEngine, TurnResult
 from .dialogue.models import DialogueSession
 from .runtime.audio_hygiene import SilenceTimer
+from .runtime.fulfillment import get_fulfillment_adapter
 from . import db
 
 _engine = DialogueEngine()
@@ -125,6 +126,8 @@ def get_all_sessions() -> list[dict]:
 def _persist_result(result: TurnResult):
     if result.receipt:
         rid = db.save_receipt(result.receipt)
+        dispatch_info = get_fulfillment_adapter().dispatch(result.receipt)
+        result.receipt["fulfillment"] = dispatch_info
         if result.sms:
             db.save_sms(
                 result.session.caller_phone,

@@ -6,10 +6,11 @@ Twilio Programmable Voice integration:
    Twilio HMAC-SHA1 X-Twilio-Signature validation.
 2. Media stream WebSocket (/ws/twilio-stream):
    Receives caller mu-law 8kHz audio packets, converts pure-Python mu-law <-> PCM16
-   (Python 3.11-3.14 compatible, zero audioop dependency), tracks unique outbound
-   playback marks for multi-chunk barge-in (<300ms), starts 5s silence timers only
-   after actual prompt completion, waits for goodbye playback (or bounded fallback)
-   before closing, and streams outbound mu-law audio via GeminiLiveBridge.
+   (Python 3.11-3.14 compatible, zero audioop dependency), applies adaptive
+   noise-floor barge-in gating, tracks unique outbound playback marks for
+   multi-chunk barge-in (<300ms), starts 5s silence timers only after actual
+   prompt completion, waits for goodbye playback (or bounded fallback) before
+   closing, and streams outbound mu-law audio via GeminiLiveBridge.
 3. Outbound SMS helper:
    Gated behind BOTH TWILIO_CONFIGURED and ENABLE_REAL_SMS (default False so
    receipts remain in the on-screen simulator).
@@ -17,6 +18,7 @@ Twilio Programmable Voice integration:
 from __future__ import annotations
 import asyncio
 import base64
+from collections import deque
 import hashlib
 import hmac
 import html
@@ -40,6 +42,55 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 GOODBYE_PLAYBACK_TIMEOUT_SECONDS: float = 4.0
+
+
+class AdaptiveNoiseGate:
+    """
+    Sliding-window minimum-statistics VAD for 8 kHz telephony PCM16 frames.
+    Adapts noise_floor from the 25th percentile of recent frames so continuous
+    street/traffic rumble (~3000-4000 RMS) does not keep false-triggering
+    barge-in or resetting the 5-second silence timer, while speech bursts
+    (> 2.1x ambient floor for >= 3 frames, or immediate spike >= 12000 RMS)
+    interrupt cleanly.
+    """
+
+    def __init__(
+        self,
+        initial_floor: float = 500.0,
+        min_rms: float = 1200.0,
+        snr_ratio: float = 2.1,
+        required_frames: int = 3,
+        spike_rms: float = 12000.0,
+        window_size: int = 25,
+    ):
+        self.noise_floor: float = initial_floor
+        self.min_rms: float = min_rms
+        self.snr_ratio: float = snr_ratio
+        self.required_frames: int = required_frames
+        self.spike_rms: float = spike_rms
+        self._history: deque[float] = deque(maxlen=window_size)
+        self._consecutive_above: int = 0
+
+    def evaluate(self, pcm16_bytes: bytes) -> tuple[bool, float]:
+        rms = pcm16_rms(pcm16_bytes)
+        self._history.append(rms)
+        if len(self._history) >= 5:
+            ordered = sorted(self._history)
+            self.noise_floor = max(250.0, ordered[len(ordered) // 4])
+
+        if rms >= self.spike_rms:
+            self._consecutive_above += 1
+            return True, rms
+
+        threshold = max(self.min_rms, self.noise_floor * self.snr_ratio)
+        if rms > threshold:
+            self._consecutive_above += 1
+            if self._consecutive_above >= self.required_frames:
+                return True, rms
+            return False, rms
+
+        self._consecutive_above = 0
+        return False, rms
 
 # ---------------------------------------------------------------------------
 # Pure-Python ITU-T G.711 mu-law <-> PCM16 (replaces removed stdlib audioop)
@@ -288,8 +339,8 @@ async def twilio_stream_ws(websocket: WebSocket):
     """
     WebSocket endpoint for Twilio Media Streams.
     Handles 'start', 'media', 'mark', 'stop' events with unique per-chunk marks,
-    multi-chunk barge-in (<300ms), post-playback 5s silence timer, and bounded
-    goodbye playback completion before closing.
+    adaptive noise-floor barge-in (<300ms), post-playback 5s silence timer,
+    and bounded goodbye playback completion before closing.
     """
     if config.TWILIO_VALIDATE_SIGNATURE:
         sig = websocket.headers.get("x-twilio-signature", "")
@@ -311,6 +362,7 @@ async def twilio_stream_ws(websocket: WebSocket):
     caller_phone: str = "unknown"
     session_id: Optional[str] = None
     interruption = InterruptionController()
+    noise_gate = AdaptiveNoiseGate()
     silence_timer: Optional[SilenceTimer] = None
     bridge: Optional[GeminiLiveBridge] = None
 
@@ -462,8 +514,8 @@ async def twilio_stream_ws(websocket: WebSocket):
                 if payload_b64:
                     raw_mulaw = base64.b64decode(payload_b64)
                     pcm16 = mulaw_to_pcm16(raw_mulaw)
-                    rms = pcm16_rms(pcm16)
-                    if rms > 1200:
+                    is_speech, _rms = noise_gate.evaluate(pcm16)
+                    if is_speech:
                         if silence_timer:
                             silence_timer.cancel()
                         if interruption.is_playing:

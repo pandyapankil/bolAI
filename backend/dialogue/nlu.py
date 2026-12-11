@@ -1,6 +1,6 @@
 """
 Rule-based NLU: intent detection, entity extraction, and confidence scoring.
-Supports Hindi (Romanized & Devanagari), Hinglish, English, and Tamil scripts.
+Supports Hindi (Romanized & Devanagari), Hinglish, English, Tamil, and Marathi scripts.
 No ML models. No external calls. All rules are deterministic.
 """
 from __future__ import annotations
@@ -19,11 +19,14 @@ AFFIRMATIVE = {
     "हाँ", "हां", "जी", "ठीक", "सही", "बिल्कुल", "ज़रूर", "अच्छा", "करो", "करिए",
     # Tamil
     "ஆம்", "சரி", "ஆமா", "ஆமாம்", "செய்யுங்கள்", "ஓகே",
+    # Marathi
+    "हो", "होय", "बरोबर", "नक्की", "hoy", "barobar", "nakki",
 }
 
 AFFIRMATIVE_PHRASES = (
     "haan ji", "ha ji", "ji haan", "theek hai", "bilkul sahi",
     "जी हाँ", "ठीक है", "सही है",
+    "ठीक आहे", "बरोबर आहे", "thik aahe", "barobar aahe", "हो करा",
 )
 
 NEGATIVE = {
@@ -33,6 +36,8 @@ NEGATIVE = {
     "नहीं", "ना", "मत", "रद्द", "कैंसल", "बंद",
     # Tamil
     "வேண்டாம்", "வேண்டா", "இல்லை", "இல்ல", "ரத்து",
+    # Marathi
+    "नाही", "नाहीत", "नको", "नकोय", "nako", "nakoy", "radda",
 }
 
 NEGATIVE_PHRASES = (
@@ -40,6 +45,7 @@ NEGATIVE_PHRASES = (
     "mat karo", "nahi chahiye", "band karo", "cancel karo", "rahanedo", "rehne do",
     "मत करो", "नहीं चाहिए", "रहने दो", "रद्द करो",
     "வேண்டாம்", "இல்லை",
+    "नको आहे", "रद्द करा", "बंद करा", "राहू द्या", "nako aahe", "radda kara",
 )
 
 NON_CONSENT_MARKERS = {
@@ -51,6 +57,7 @@ NON_CONSENT_MARKERS = {
     "maybe", "shayad", "agar", "if",
     "क्या", "क्यों", "कैसे", "मतलब", "था", "पहले", "शायद",
     "என்ன", "ஏன்", "எப்படி", "அர்த்தம்", "முன்பு",
+    "काय", "का", "कसे", "कसं", "कधी", "कोण", "म्हणजे", "आधी", "कदाचित",
 }
 
 CORRECTION_MARKERS = {
@@ -58,18 +65,21 @@ CORRECTION_MARKERS = {
     "not", "wrong", "galat", "bajaay", "bajay",
     "नहीं", "ना", "गलत", "बदलो",
     "மாற்று", "மாற்றவும்", "வேண்டாம்", "இல்லை",
+    "नाही", "नको", "बदला", "ऐवजी", "चूक", "badla", "aivaji",
 }
 
 RIDE_INTENT = {
     "ride", "auto", "car", "cab", "taxi", "sawari", "gaadi", "book",
     "ऑटो", "कार", "टैक्सी", "कैब", "गाड़ी", "सवारी", "बुक", "जाना", "चलो",
     "சவாரி", "ஆட்டோ", "கார்", "டாக்ஸி", "வாகனம்", "ஏற", "போக",
+    "रिक्षा", "गाडी", "प्रवास", "riksha", "pravas",
 }
 
 RIDE_INTENT_PHRASES = (
     "auto book", "ride chahiye", "book karna", "cab book", "jana hai", "jaana hai",
     "बुक करना", "सवारी चाहिए", "जाना है",
     "சவாரி வேண்டும்", "ஆட்டோ வேண்டும்",
+    "रिक्षा पाहिजे", "रिक्षा बुक", "गाडी पाहिजे", "जायचे आहे", "जायचं आहे", "riksha pahije",
 )
 
 FOOD_INTENT = {
@@ -77,44 +87,57 @@ FOOD_INTENT = {
     "dosa", "idli", "samosa", "puri", "roti", "rice", "restaurant", "delivery",
     "खाना", "ऑर्डर", "मंगाना", "भोजन", "थाली", "दाल", "रोटी", "डोसा", "इडली", "समोसा",
     "உணவு", "சாப்பாடு", "சாப்பிட", "ஆர்டர்", "தோசை", "இட்லி", "தாலி", "சமோசா",
+    "जेवण", "थाळी", "पोळी", "भाकरी", "डाळ", "भात", "jevan",
 }
 
 FOOD_INTENT_PHRASES = (
     "khana order", "food order", "खाना ऑर्डर", "உணவு வேண்டும்",
+    "जेवण ऑर्डर", "जेवण पाहिजे", "थाळी पाहिजे", "jevan order",
 )
 
 PAPERWORK_INTENT = {
     "ration", "card", "renew", "renewal", "kagaz", "document", "form",
     "राशन", "कार्ड", "नवीनीकरण", "कागज", "दस्तावेज", "फॉर्म",
     "ரேஷன்", "கார்டு", "புதுப்பிக்க",
+    "रेशन", "कागद", "कागदपत्र",
 }
 
 PAPERWORK_INTENT_PHRASES = (
     "ration card", "राशन कार्ड", "ரேஷன் கார்டு",
+    "रेशन कार्ड",
 )
 
-RIDE_TYPE_AUTO = {"auto", "rickshaw", "ऑटो", "रिक्शा", "ஆட்டோ"}
-RIDE_TYPE_CAR = {"car", "cab", "taxi", "कार", "टैक्सी", "कैब", "கார்", "டாக்ஸி"}
+RIDE_TYPE_AUTO = {"auto", "rickshaw", "ऑटो", "रिक्शा", "रिक्षा", "riksha", "ஆட்டோ"}
+RIDE_TYPE_CAR = {"car", "cab", "taxi", "कार", "टैक्सी", "कैब", "गाडी", "கார்", "டாக்ஸி"}
 
 FOOD_ITEM_ALIASES: list[tuple[str, str]] = [
     ("two roti", "two roti"),
     ("do roti", "two roti"),
     ("दो रोटी", "two roti"),
+    ("दोन रोटी", "two roti"),
+    ("दोन पोळ्या", "two roti"),
+    ("दोन चपात्या", "two roti"),
     ("2 roti", "two roti"),
     ("roti", "two roti"),
     ("रोटी", "two roti"),
+    ("पोळी", "two roti"),
     ("pani puri", "pani puri"),
     ("पानी पूरी", "pani puri"),
+    ("पाणी पुरी", "pani puri"),
     ("aloo tikki", "aloo tikki"),
     ("आलू टिक्की", "aloo tikki"),
     ("curd rice", "curd rice"),
     ("दही चावल", "curd rice"),
+    ("दही भात", "curd rice"),
     ("தயிர் சாதம்", "curd rice"),
     ("thali", "thali"),
     ("थाली", "thali"),
+    ("थाळी", "thali"),
     ("தாலி", "thali"),
     ("dal", "dal"),
     ("दाल", "dal"),
+    ("डाळ", "dal"),
+    ("वरण", "dal"),
     ("பருப்பு", "dal"),
     ("dosa", "dosa"),
     ("डोसा", "dosa"),
@@ -129,33 +152,33 @@ FOOD_ITEM_ALIASES: list[tuple[str, str]] = [
 
 _WORD_QTY_MAP = {
     "1": 1, "one": 1, "ek": 1, "एक": 1, "ஒரு": 1, "ஒன்று": 1,
-    "2": 2, "two": 2, "do": 2, "दो": 2, "இரண்டு": 2,
+    "2": 2, "two": 2, "do": 2, "दो": 2, "दोन": 2, "don": 2, "இரண்டு": 2,
     "3": 3, "three": 3, "teen": 3, "तीन": 3, "மூன்று": 3,
     "4": 4, "four": 4, "char": 4, "चार": 4,
-    "5": 5, "five": 5, "paanch": 5, "पांच": 5,
+    "5": 5, "five": 5, "paanch": 5, "पांच": 5, "पाच": 5,
 }
 
 # Items that might appear in a food order flow
 ITEM_QUANTITY_RE = re.compile(
-    r"(\d+|one|two|three|four|five|ek|do|teen|char|paanch|एक|दो|तीन|ஒரு|இரண்டு|மூன்று)\s+"
-    r"(two roti|do roti|दो रोटी|roti|रोटी|thali|थाली|தாலி|dal|दाल|dosa|डोसा|தோசை|"
-    r"idli|इडली|இட்லி|curd rice|दही चावल|samosa|समोसा|சமோசா|pani puri|पानी पूरी|aloo tikki|आलू टिक्की)",
+    r"(\d+|one|two|three|four|five|ek|do|don|teen|char|paanch|एक|दो|दोन|तीन|चार|पाच|ஒரு|இரண்டு|மூன்று)\s+"
+    r"(two roti|do roti|दो रोटी|दोन रोटी|दोन पोळ्या|दोन चपात्या|roti|रोटी|पोळी|thali|थाली|थाळी|தாலி|dal|दाल|डाळ|वरण|dosa|डोसा|தோசை|"
+    r"idli|इडली|இட்லி|curd rice|दही चावल|दही भात|samosa|समोसा|சமோசா|pani puri|पानी पूरी|पाणी पुरी|aloo tikki|आलू टिक्की)",
     re.IGNORECASE | re.UNICODE,
 )
 
 # Numbered choices: "1", "1.", "option 1", "number 2", "1st", "first", "pehla", etc.
 NUMBER_CHOICE_RE = re.compile(
-    r"^\s*(?:(?:option|number|no\.?|choice|विकल्प|நம்பர்)\s*)?([1-9])\.?\s*$",
+    r"^\s*(?:(?:option|number|no\.?|choice|विकल्प|पर्याय|நம்பர்)\s*)?([1-9])\.?\s*$",
     re.IGNORECASE | re.UNICODE,
 )
 
 ORDINAL_WORDS = {
     "first": 0, "1st": 0, "one": 0, "pehla": 0, "pehle": 0, "ek": 0,
-    "पहला": 0, "एक": 0, "முதல்": 0, "ஒன்று": 0,
+    "पहला": 0, "पहिले": 0, "पहिला": 0, "pahila": 0, "pahile": 0, "एक": 0, "முதல்": 0, "ஒன்று": 0,
     "second": 1, "2nd": 1, "two": 1, "doosra": 1, "dusra": 1, "do": 1,
-    "दूसरा": 1, "दो": 1, "இரண்டாவது": 1, "இரண்டு": 1,
+    "दूसरा": 1, "दुसरे": 1, "दुसरा": 1, "dusre": 1, "दो": 1, "दोन": 1, "இரண்டாவது": 1, "இரண்டு": 1,
     "third": 2, "3rd": 2, "three": 2, "teesra": 2, "tisra": 2, "teen": 2,
-    "तीसरा": 2, "तीन": 2, "மூன்றாவது": 2, "மூன்று": 2,
+    "तीसरा": 2, "तिसरे": 2, "तिसरा": 2, "तीन": 2, "மூன்றாவது": 2, "மூன்று": 2,
 }
 
 
@@ -208,7 +231,7 @@ def extract_correction_parts(text: str) -> tuple[str | None, str | None]:
     """
     norm = normalize_indic(text).strip()
     m = re.split(
-        r"(?:^|\s)(?:nahi|nahin|naa|not|instead of|नहीं|की जगह|வேண்டாம்|இல்லை|பதிலாக)(?:\s+|[,:;]+|$)",
+        r"(?:^|\s)(?:nahi|nahin|naa|not|instead of|नहीं|की जगह|नाही|नको|ऐवजी|च्या\s+ऐवजी|வேண்டாம்|இல்லை|பதிலாக)(?:\s+|[,:;]+|$)",
         norm,
         maxsplit=1,
         flags=re.IGNORECASE | re.UNICODE,
@@ -222,11 +245,11 @@ def extract_correction_slot_hint(text: str) -> str | None:
     """Detect whether the utterance explicitly names 'pickup' or 'destination'."""
     norm = normalize_indic(text).lower()
     tokens = set(_tokenise_list(norm))
-    if tokens & {"pickup", "pick", "from", "पिकअप", "புறப்படும்"} or any(
+    if tokens & {"pickup", "pick", "from", "पिकअप", "कुठून", "புறப்படும்"} or any(
         p in norm for p in ("kahan se", "कहाँ से", "कहां से", "pick up")
     ):
         return "pickup"
-    if tokens & {"destination", "drop", "to", "ड्रॉप", "செல்லும்"} or any(
+    if tokens & {"destination", "drop", "to", "ड्रॉप", "कुठे", "செல்லும்"} or any(
         p in norm for p in ("kahan jaana", "कहाँ जाना", "कहां जाना")
     ):
         return "destination"
@@ -328,7 +351,7 @@ def _canonical_food_name(raw: str) -> str | None:
 def parse_food_items(text: str) -> list[tuple[str, int]]:
     """
     Returns list of (item_name, quantity). E.g. '2 thali' -> [('thali', 2)].
-    Supports Romanized, Devanagari, and Tamil menu items and number words.
+    Supports Romanized, Devanagari, Marathi, and Tamil menu items and number words.
     """
     norm = normalize_indic(text)
     matches = ITEM_QUANTITY_RE.findall(norm)
@@ -364,7 +387,7 @@ def parse_food_items(text: str) -> list[tuple[str, int]]:
 def compute_confidence(text: str, is_obscured: bool = False) -> float:
     """
     Heuristic confidence score 0..1.
-    Valid short replies like '1', '2', 'ok', 'ha', 'हाँ', 'ஆம்' are high-confidence.
+    Valid short replies like '1', '2', 'ok', 'ha', 'हाँ', 'होय', 'ஆம்' are high-confidence.
     """
     if is_obscured:
         return 0.4
@@ -381,18 +404,20 @@ def compute_confidence(text: str, is_obscured: bool = False) -> float:
 # ---------------------------------------------------------------------------
 
 _ROUTE_SPLIT_RE = re.compile(
-    r"\s+(?:se|से|to|tak|तक|->|→|-|இல்\s+இருந்து|இருந்து)\s+",
+    r"\s+(?:se|से|to|tak|तक|->|→|-|இல்\s+இருந்து|இருந்து|पासून|पर्यंत|ते)\s+",
     re.IGNORECASE | re.UNICODE,
 )
 
 _DEST_ONLY_MARKERS = (
     "jaana", "jana", "jaunga", "jaungi", "pahunchna", "drop",
     "destination", "जाना", "जाऊंगा", "जाऊंगी", "पहुंचना", "போக", "செல்ல",
+    "जायचे", "जायचं", "पोहोचायचे", "jayche",
 )
 
 _PICKUP_ONLY_MARKERS = (
     "pickup", "pick up", "from", "sawaar", "uthao", "uthana",
     "पिकअप", "सवार", "புறப்படும்", "ஏற",
+    "पासून", "कुठून", "pasun", "kuthun",
 )
 
 

@@ -1,0 +1,89 @@
+{
+  "pack_id": "clinic_appointment",
+  "domain": "healthcare",
+  "version": "1.0",
+  "title": {
+    "hi": "क्लिनिक अपॉइंटमेंट",
+    "hinglish": "Clinic Appointment",
+    "ta": "மருத்துவமனை நேரம்",
+    "mr": "दवाखाना अपॉइंटमेंट"
+  },
+  "intent_keywords": [
+    "doctor", "clinic", "hospital", "opd", "appointment", "dawai", "checkup",
+    "डॉक्टर", "क्लिनिक", "अस्पताल", "दवाई",
+    "மருத்துவர்", "மருத்துவமனை", "கிளினிக்",
+    "दवाखाना", "तपासणी"
+  ],
+  "intent_phrases": [
+    "doctor appointment", "book opd", "clinic visit",
+    "डॉक्टर दिखाना", "अपॉइंटमेंट लेना", "डॉक्टरकडे जायचे"
+  ],
+  "reference_code": "OPD-2026-104",
+  "helpline": "1800224466",
+  "steps": [
+    {
+      "slot": "department",
+      "prompt": {
+        "hi": "Kaunse doctor se milna hai?",
+        "hinglish": "Kaunse department chahiye?",
+        "ta": "எந்த மருத்துவரை பார்க்க வேண்டும்?",
+        "mr": "कोणत्या डॉक्टरांना भेटायचे आहे?"
+      },
+      "options": [
+        {
+          "value": "General Physician",
+          "amount": 50,
+          "labels": {
+            "hi": "General Physician — ₹50",
+            "hinglish": "General Physician — ₹50",
+            "ta": "பொது மருத்துவர் — ₹50",
+            "mr": "सामान्य डॉक्टर — ₹50"
+          },
+          "aliases": ["general", "physician", "bukhar", "fever", "बुखार", "பொது", "सामान्य", "ताप"]
+        },
+        {
+          "value": "Eye Care",
+          "amount": 50,
+          "labels": {
+            "hi": "Aankh (Eye Care) — ₹50",
+            "hinglish": "Eye Care — ₹50",
+            "ta": "கண் சிகிச்சை — ₹50",
+            "mr": "नेत्र तपासणी — ₹50"
+          },
+          "aliases": ["eye", "aankh", "chashma", "आंख", "आँख", "கண்", "डोळे", "नेत्र"]
+        }
+      ]
+    },
+    {
+      "slot": "time_slot",
+      "prompt": {
+        "hi": "Kaunsa samay sahi rahega?",
+        "hinglish": "Kaunsa time slot chahiye?",
+        "ta": "எந்த நேரம் வசதியானது?",
+        "mr": "कोणती वेळ सोयीची आहे?"
+      },
+      "options": [
+        {
+          "value": "Morning 10 AM",
+          "labels": {
+            "hi": "Subah 10 baje",
+            "hinglish": "Morning 10 AM",
+            "ta": "காலை 10 மணி",
+            "mr": "सकाळी 10 वाजता"
+          },
+          "aliases": ["morning", "subah", "10", "सुबह", "காலை", "सकाळी", "सकाळ"]
+        },
+        {
+          "value": "Evening 5 PM",
+          "labels": {
+            "hi": "Shaam 5 baje",
+            "hinglish": "Evening 5 PM",
+            "ta": "மாலை 5 மணி",
+            "mr": "संध्याकाळी 5 वाजता"
+          },
+          "aliases": ["evening", "shaam", "5", "शाम", "மாலை", "संध्याकाळ", "संध्याकाळी"]
+        }
+      ]
+    }
+  ]
+}

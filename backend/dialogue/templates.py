@@ -1,5 +1,5 @@
 """
-All response templates for Hindi, Hinglish, and Tamil.
+All response templates for Hindi, Hinglish, Tamil, and Marathi.
 Every string is validated to <=15 spoken words per sentence.
 Templates use {slot} placeholders — filled by engine.py.
 """
@@ -13,6 +13,7 @@ from .formatter import digits_spaced, chars_spaced, format_amount, format_eta
 
 OPENING_HI = "Namaste!"
 OPENING_TA = "வணக்கம்!"
+OPENING_MR = "नमस्कार!"
 OPENING = OPENING_HI
 
 
@@ -20,11 +21,15 @@ def greeting_known(name: str, lang: str) -> str:
     if config.SPEC_STRICT_GREETING:
         if lang == "ta":
             return f"Namaste! வணக்கம்! {name} அவர்களே, எப்படி உதவலாம்?"
+        if lang == "mr":
+            return f"Namaste! வணக்கம்! {name} जी, मी कशी मदत करू?"
         if lang == "hinglish":
             return f"Namaste! வணக்கம்! {name} bhai, kya help chahiye?"
         return f"Namaste! வணக்கம்! {name} ji, kaise madad karun aapki?"
     if lang == "ta":
         return f"வணக்கம்! {name} அவர்களே, நான் எப்படி உதவலாம்?"
+    if lang == "mr":
+        return f"नमस्कार! {name} जी, मी कशी मदत करू?"
     if lang == "hinglish":
         return f"Namaste! {name} bhai, kya help chahiye?"
     return f"Namaste! {name} ji, kaise madad karun aapki?"
@@ -34,11 +39,15 @@ def greeting_unknown(lang: str) -> str:
     if config.SPEC_STRICT_GREETING:
         if lang == "ta":
             return "Namaste! வணக்கம்! உங்கள் பெயர் என்ன?"
+        if lang == "mr":
+            return "Namaste! வணக்கம்! तुमचे नाव काय आहे?"
         if lang == "hinglish":
             return "Namaste! வணக்கம்! Aapka naam kya hai?"
         return "Namaste! வணக்கம்! Aapka naam kya hai, ji?"
     if lang == "ta":
         return "வணக்கம்! உங்கள் பெயர் என்ன?"
+    if lang == "mr":
+        return "नमस्कार! तुमचे नाव काय आहे?"
     if lang == "hinglish":
         return "Namaste! Aapka naam kya hai?"
     return "Namaste! Aapka naam kya hai, ji?"
@@ -47,6 +56,8 @@ def greeting_unknown(lang: str) -> str:
 def ask_service(lang: str) -> str:
     if lang == "ta":
         return "சவாரி, உணவு, அல்லது ரேஷன் கார்டு — எது வேண்டும்?"
+    if lang == "mr":
+        return "रिक्षा, जेवण, रेशन कार्ड, विमा किंवा क्लिनिक — काय हवे?"
     if lang == "hinglish":
         return "Ride, food, ya paperwork — kya chahiye?"
     return "Aapko ride, khana, ya kagaz mein se kya chahiye?"
@@ -56,6 +67,8 @@ def service_obscured_retry(lang: str) -> str:
     """First unclear/low-confidence service utterance -> short clarification."""
     if lang == "ta":
         return "மன்னிக்கவும், தெளிவாக புரியவில்லை.\nசவாரி, உணவு, அல்லது ரேஷன் கார்டு — எது வேண்டும்?"
+    if lang == "mr":
+        return "माफ करा, नीट ऐकू आले नाही.\nरिक्षा, जेवण, किंवा रेशन कार्ड — काय हवे?"
     if lang == "hinglish":
         return "Samajh nahi aaya.\nRide, food, ya ration card — kya chahiye?"
     return "Thoda samajh nahi aaya.\nRide, khana, ya kagaz — kya chahiye?"
@@ -64,6 +77,8 @@ def service_obscured_retry(lang: str) -> str:
 def service_choice_labels(lang: str) -> list[str]:
     if lang == "ta":
         return ["சவாரி", "உணவு", "ரேஷன் அட்டை"]
+    if lang == "mr":
+        return ["रिक्षा", "जेवण", "रेशन कार्ड"]
     if lang == "hinglish":
         return ["Ride", "Food", "Ration card"]
     return ["Ride", "Khana", "Ration card"]
@@ -76,6 +91,8 @@ def service_choice_labels(lang: str) -> list[str]:
 def ride_ask_pickup(lang: str) -> str:
     if lang == "ta":
         return "சரி. எங்கிருந்து ஏற வேண்டும்?"
+    if lang == "mr":
+        return "ठीक आहे. तुम्ही कुठून बसणार आहात?"
     if lang == "hinglish":
         return "Theek hai. Kahan se pickup karein?"
     return "Theek hai. Aap kahan se sawaar honge?"
@@ -86,9 +103,13 @@ def ride_ask_pickup_landmark(lang: str, is_home: bool = False) -> str:
     if is_home:
         if lang == "ta":
             return "உங்கள் வீட்டின் அருகில் உள்ள இடம் எது?"
+        if lang == "mr":
+            return "तुमच्या घराजवळची कोणती प्रसिद्ध जागा आहे?"
         return "Aapke ghar ke paas kaunsa landmark hai?"
     if lang == "ta":
         return "அருகில் உள்ள இடத்தின் பெயர் சொல்லுங்கள்."
+    if lang == "mr":
+        return "जवळची कोणतीही ओळखीची जागा सांगा — जसे मंदिर किंवा स्टेशन."
     if lang == "hinglish":
         return "Koi nearby landmark bataiye — jaise mandir ya station."
     return "Koi paas ka landmark bataiye — jaise mandir ya station."
@@ -98,6 +119,8 @@ def ride_confirm_local_landmark(landmark_name: str, lang: str) -> str:
     """When a fixture landmark carries an unrecognized qualifier, verify Indirapuram vs another city."""
     if lang == "ta":
         return f"இது இந்திராபுரம் {landmark_name} ஆ, அல்லது வேறு ஊரா?"
+    if lang == "mr":
+        return f"हे इंदिरापुरम मधील {landmark_name} आहे, की दुसऱ्या शहरातील?"
     return f"Indirapuram waala {landmark_name}, ya kisi aur shehar ka?"
 
 
@@ -105,6 +128,8 @@ def ride_obscured_retry(lang: str) -> str:
     """First obscured pickup -> narrower question."""
     if lang == "ta":
         return "மன்னிக்கவும், தெளிவாக புரியவில்லை. அருகில் என்ன இடம் உள்ளது?"
+    if lang == "mr":
+        return "माफ करा, नीट ऐकू आले नाही. जवळ कोणती जागा आहे?"
     if lang == "hinglish":
         return "Samajh nahi aaya. Paas mein kya landmark hai?"
     return "Samajh nahi aaya. Aapke paas kaunsa landmark hai?"
@@ -115,6 +140,8 @@ def ride_offer_landmarks(landmarks: list[str], lang: str) -> str:
     opts = "\n".join(f"{i+1}. {lm}" for i, lm in enumerate(landmarks[:2]))
     if lang == "ta":
         return f"இந்த இரண்டில் எது அருகில் உள்ளது?\n{opts}"
+    if lang == "mr":
+        return f"यापैकी कोणती जागा जवळ आहे?\n{opts}"
     if lang == "hinglish":
         return f"In mein se kaunsa paas hai?\n{opts}"
     return f"In mein se kaunsa landmark paas hai?\n{opts}"
@@ -126,6 +153,10 @@ def ride_out_of_area(lang: str, asking_for: str = "pickup") -> str:
         if asking_for == "destination":
             return "இந்த டெமோ இந்திராபுரத்திற்கு மட்டுமே.\nமந்திர், மெட்ரோ, அல்லது ரயில் நிலையம் — எங்கே போக வேண்டும்?"
         return "இந்த டெமோ இந்திராபுரத்திற்கு மட்டுமே.\nமந்திர், மெட்ரோ, அல்லது ரயில் நிலையம் — எங்கிருந்து ஏற வேண்டும்?"
+    if lang == "mr":
+        if asking_for == "destination":
+            return "हा डेमो सध्या इंदिरापुरम पुरता आहे.\nमंदिर, मेट्रो किंवा रेल्वे स्टेशन — कुठे जायचे आहे?"
+        return "हा डेमो सध्या इंदिरापुरम पुरता आहे.\nमंदिर, मेट्रो किंवा रेल्वे स्टेशन — कुठून बसणार?"
     if lang == "hinglish":
         if asking_for == "destination":
             return "Abhi demo Indirapuram ke liye hai.\nMandir, Metro, ya Railway Station — kahan jaana hai?"
@@ -138,6 +169,8 @@ def ride_out_of_area(lang: str, asking_for: str = "pickup") -> str:
 def ride_ask_destination(lang: str) -> str:
     if lang == "ta":
         return "சரி. எங்கே போக வேண்டும்?"
+    if lang == "mr":
+        return "ठीक आहे. तुम्हाला कुठे जायचे आहे?"
     if lang == "hinglish":
         return "Theek hai. Kahan jaana hai?"
     return "Theek hai. Aap kahan jaana chahte hain?"
@@ -147,6 +180,9 @@ def ride_slot_updated(slot: str, value: str, lang: str) -> str:
     if lang == "ta":
         label = "புறப்படும் இடம்" if slot == "pickup" else "செல்லும் இடம்"
         return f"{label} {value} ஆக மாற்றப்பட்டது."
+    if lang == "mr":
+        label = "पिकअप ठिकाण" if slot == "pickup" else "पोहोचण्याचे ठिकाण"
+        return f"{label} बदलून {value} केले आहे."
     if lang == "hinglish":
         label = "Pickup" if slot == "pickup" else "Drop"
         return f"{label} update ho gaya: {value}."
@@ -158,6 +194,8 @@ def ride_ambiguous_destination(matches: list[str], lang: str) -> str:
     opts = "\n".join(f"{i+1}. {m}" for i, m in enumerate(matches[:2]))
     if lang == "ta":
         return f"இரண்டு இடங்கள் உள்ளன, எது சரி?\n{opts}"
+    if lang == "mr":
+        return f"दोन ठिकाणे सापडली, कोणते बरोबर आहे?\n{opts}"
     if lang == "hinglish":
         return f"Do options hain, kaunsa sahi hai?\n{opts}"
     return f"Do jagah mil rahi hain, kaunsi sahi hai?\n{opts}"
@@ -167,13 +205,23 @@ def ride_quote_options(rides: list, lang: str) -> str:
     """List ride options with fare and ETA — max 3."""
     lines = []
     tamil_ride_names = {"auto": "ஆட்டோ", "car": "கார்"}
+    marathi_ride_names = {"auto": "रिक्षा", "car": "गाडी"}
     for i, r in enumerate(rides[:3]):
-        eta_str = f"{r.eta_minutes} நிமிடம்" if lang == "ta" else format_eta(r.eta_minutes)
-        r_label = tamil_ride_names.get(r.type.lower(), r.type.capitalize()) if lang == "ta" else r.type.capitalize()
+        if lang == "ta":
+            eta_str = f"{r.eta_minutes} நிமிடம்"
+            r_label = tamil_ride_names.get(r.type.lower(), r.type.capitalize())
+        elif lang == "mr":
+            eta_str = f"{r.eta_minutes} मिनिटे"
+            r_label = marathi_ride_names.get(r.type.lower(), r.type.capitalize())
+        else:
+            eta_str = format_eta(r.eta_minutes)
+            r_label = r.type.capitalize()
         lines.append(f"{i+1}. {r_label} — {format_amount(r.fare)}, {eta_str}")
     opts = "\n".join(lines)
     if lang == "ta":
         return f"கீழே உள்ள வாகனங்கள் உள்ளன:\n{opts}\nஎது வேண்டும்?"
+    if lang == "mr":
+        return f"हे पर्याय उपलब्ध आहेत:\n{opts}\nकोणती गाडी बुक करू?"
     if lang == "hinglish":
         return f"Options yeh hain:\n{opts}\nKaunsa lena hai?"
     return f"Yeh options hain:\n{opts}\nKaunsa lena chahenge aap?"
@@ -188,6 +236,15 @@ def ride_confirm_read_back(pickup: str, destination: str, ride_type: str, fare: 
             f"செல்லும் இடம்: {destination}.\n"
             f"வாகனம்: {tamil_ride}, கட்டணம் {format_amount(fare)}.\n"
             f"முன்பதிவு செய்யட்டுமா?"
+        )
+    if lang == "mr":
+        mr_ride = {"auto": "रिक्षा", "car": "गाडी"}.get(ride_type.lower(), ride_type)
+        return (
+            f"तपशील तपासा.\n"
+            f"पिकअप: {pickup}.\n"
+            f"ठिकाण: {destination}.\n"
+            f"वाहन: {mr_ride}, भाडे {format_amount(fare)}.\n"
+            f"बुक करू का?"
         )
     if lang == "hinglish":
         return (
@@ -217,6 +274,15 @@ def ride_booked(driver: str, plate: str, eta: int, lang: str, fare: int | None =
             f"{eta} நிமிடத்தில் வருவார்."
             f"{receipt_line}"
         )
+    if lang == "mr":
+        receipt_line = f"\nपावती पाठवली आहे, भाडे {format_amount(fare)}." if fare is not None else "\nपावती पाठवली आहे."
+        return (
+            f"बुकिंग पक्की झाली!\n"
+            f"ड्रायव्हर {driver} येत आहेत.\n"
+            f"गाडी नंबर: {plate_spoken}.\n"
+            f"{eta} मिनिटात येतील."
+            f"{receipt_line}"
+        )
     if lang == "hinglish":
         receipt_line = f"\nReceipt SMS bhej diya, fare {format_amount(fare)}." if fare is not None else "\nReceipt SMS bhej diya."
         return (
@@ -239,6 +305,8 @@ def ride_booked(driver: str, plate: str, eta: int, lang: str, fare: int | None =
 def already_booked(lang: str) -> str:
     if lang == "ta":
         return "இந்த சவாரி ஏற்கனவே பதிவு ஆகிவிட்டது."
+    if lang == "mr":
+        return "ही नोंदणी आधीच पूर्ण झाली आहे."
     if lang == "hinglish":
         return "Yeh ride pehle se book ho chuki hai."
     return "Yeh sawari pehle se book ho chuki hai."
@@ -251,6 +319,8 @@ def already_booked(lang: str) -> str:
 def food_ask_area(lang: str) -> str:
     if lang == "ta":
         return "சரி. எந்த பகுதியில் டெலிவரி வேண்டும்?"
+    if lang == "mr":
+        return "ठीक आहे. जेवण कुठे पोहोचवायचे?"
     if lang == "hinglish":
         return "Theek hai. Delivery kahan chahiye?"
     return "Theek hai. Delivery kahan chahiye aapko?"
@@ -264,6 +334,8 @@ def food_list_restaurants(restaurants: list, lang: str) -> str:
     opts = "\n".join(lines)
     if lang == "ta":
         return f"இந்த உணவகங்கள் உள்ளன:\n{opts}\nஎது வேண்டும்?"
+    if lang == "mr":
+        return f"ही हॉटेल उपलब्ध आहेत:\n{opts}\nकोणते निवडायचे?"
     if lang == "hinglish":
         return f"Yeh restaurants hain:\n{opts}\nKahan se mangaana hai?"
     return f"Yeh restaurants hain:\n{opts}\nKahan se mangana chahenge?"
@@ -272,6 +344,8 @@ def food_list_restaurants(restaurants: list, lang: str) -> str:
 def food_ask_items(restaurant: str, lang: str) -> str:
     if lang == "ta":
         return f"{restaurant} தேர்ந்தெடுத்தீர்கள். என்ன வேண்டும்?"
+    if lang == "mr":
+        return f"{restaurant} निवडले. काय मागवायचे आहे?"
     if lang == "hinglish":
         return f"{restaurant} select kiya. Kya order karein?"
     return f"{restaurant} choose kiya. Kya mangana chahenge aap?"
@@ -280,6 +354,8 @@ def food_ask_items(restaurant: str, lang: str) -> str:
 def food_item_not_on_menu(restaurant: str, lang: str) -> str:
     if lang == "ta":
         return f"அது {restaurant} பட்டியலில் இல்லை. வேறு உணவு சொல்லுங்கள்."
+    if lang == "mr":
+        return f"हे {restaurant} च्या मेन्यूमध्ये नाही. दुसरे काही निवडा."
     if lang == "hinglish":
         return f"Yeh {restaurant} ke menu mein nahi hai. Kuch aur bataiye."
     return f"Yeh {restaurant} ke menu mein nahi hai. Kuch aur chunein."
@@ -292,6 +368,8 @@ def food_menu_list(menu: list, lang: str) -> str:
     opts = "\n".join(lines)
     if lang == "ta":
         return f"பட்டியல்:\n{opts}"
+    if lang == "mr":
+        return f"मेन्यू:\n{opts}"
     return f"Menu:\n{opts}"
 
 
@@ -299,6 +377,8 @@ def food_cart_update(items: list[tuple[str, int]], total: int, lang: str) -> str
     item_text = ", ".join(f"{name} {format_amount(price)}" for name, price in items)
     if lang == "ta":
         return f"பட்டியல்: {item_text}. மொத்தம் {format_amount(total)}. வேறு ஏதாவது வேண்டுமா?"
+    if lang == "mr":
+        return f"कार्ट: {item_text}. एकूण {format_amount(total)}. आणखी काही हवे का?"
     if lang == "hinglish":
         return f"Cart: {item_text}. Total {format_amount(total)}. Kuch aur?"
     return f"Abhi cart mein hai: {item_text}. Total {format_amount(total)}. Kuch aur chahiye?"
@@ -307,6 +387,8 @@ def food_cart_update(items: list[tuple[str, int]], total: int, lang: str) -> str
 def food_ask_address(lang: str) -> str:
     if lang == "ta":
         return "உணவு எங்கே அனுப்பட்டும்? முகவரி சொல்லுங்கள்."
+    if lang == "mr":
+        return "जेवण कुठे पाठवायचे? पत्ता सांगा."
     if lang == "hinglish":
         return "Delivery kahan bhejein? Address bataiye."
     return "Delivery kahan karein? Apna address bataiye."
@@ -323,6 +405,16 @@ def food_confirm_read_back(restaurant: str, items: list[tuple[str, int]], addres
             f"மொத்தம்: {format_amount(total)}.\n"
             f"வரும் நேரம்: {eta} நிமிடம்.\n"
             f"ஆர்டரை உறுதி செய்யட்டுமா?"
+        )
+    if lang == "mr":
+        return (
+            f"ऑर्डर तपशील:\n"
+            f"हॉटेल: {restaurant}.\n"
+            f"पदार्थ: {item_text}.\n"
+            f"पत्ता: {address}.\n"
+            f"एकूण: {format_amount(total)}.\n"
+            f"वेळ: {eta} मिनिटे.\n"
+            f"ऑर्डर पक्की करू का?"
         )
     if lang == "hinglish":
         return (
@@ -348,6 +440,8 @@ def food_confirm_read_back(restaurant: str, items: list[tuple[str, int]], addres
 def food_ordered(restaurant: str, eta: int, lang: str) -> str:
     if lang == "ta":
         return f"ஆர்டர் உறுதியானது! {restaurant} இருந்து {eta} நிமிடத்தில் வரும்."
+    if lang == "mr":
+        return f"ऑर्डर पक्की झाली! {restaurant} कडून {eta} मिनिटात येईल."
     if lang == "hinglish":
         return f"Order ho gaya! {restaurant} se {format_eta(eta)} mein aayega."
     return f"Order ho gaya! {restaurant} se {format_eta(eta)} mein aayega."
@@ -360,6 +454,8 @@ def food_ordered(restaurant: str, eta: int, lang: str) -> str:
 def paperwork_confirm_intent(lang: str) -> str:
     if lang == "ta":
         return "ரேஷன் கார்டு புதுப்பிப்பை உறுதி செய்யட்டுமா?"
+    if lang == "mr":
+        return "रेशन कार्ड नूतनीकरण सुरू करू का?"
     if lang == "hinglish":
         return "Ration card renewal karna hai, confirm karun?"
     return "Aap ration card renewal karwana chahte hain, confirm karein?"
@@ -369,6 +465,8 @@ def paperwork_field_question(label: str, value: str, lang: str) -> str:
     """Ask caller to confirm one field."""
     if lang == "ta":
         return f"உங்கள் {label}: {value}. சரியா?"
+    if lang == "mr":
+        return f"तुमचा {label}: {value}. बरोबर आहे का?"
     if lang == "hinglish":
         return f"Aapka {label}: {value}. Theek hai?"
     return f"Aapka {label}: {value}. Sahi hai?"
@@ -377,6 +475,8 @@ def paperwork_field_question(label: str, value: str, lang: str) -> str:
 def paperwork_ask_field_edit(label: str, lang: str) -> str:
     if lang == "ta":
         return f"சரி. உங்கள் சரியான {label} சொல்லுங்கள்."
+    if lang == "mr":
+        return f"ठीक आहे. तुमचा बरोबर {label} सांगा."
     if lang == "hinglish":
         return f"Theek hai. Sahi {label} bataiye."
     return f"Theek hai. Aap sahi {label} bataiye."
@@ -391,6 +491,13 @@ def paperwork_all_confirmed(reference: str, helpline: str, lang: str) -> str:
             f"குறிப்பு எண்: {ref_spoken}.\n"
             f"அடுத்த கட்டம்: மாவட்ட அலுவலகம் செல்ல வேண்டும்.\n"
             f"உதவி எண்: {helpline_spoken}."
+        )
+    if lang == "mr":
+        return (
+            f"सर्व माहिती जतन झाली.\n"
+            f"नोंदणी क्रमांक: {ref_spoken}.\n"
+            f"पुढची पायरी: जिल्हा कार्यालयात जावे लागेल.\n"
+            f"मदत क्रमांक: {helpline_spoken}."
         )
     if lang == "hinglish":
         return (
@@ -411,6 +518,8 @@ def unknown_task_helpline(helpline: str, lang: str) -> str:
     helpline_spoken = digits_spaced(helpline)
     if lang == "ta":
         return f"இதற்கு உதவி எண்ணை அழைக்கவும்.\nஎண்: {helpline_spoken}."
+    if lang == "mr":
+        return f"या कामासाठी मदत क्रमांकावर संपर्क साधा.\nक्रमांक: {helpline_spoken}."
     if lang == "hinglish":
         return f"Is kaam ke liye helpline pe call karein.\nNumber: {helpline_spoken}."
     return f"Is kaam ke liye helpline pe call karein.\nNumber hai: {helpline_spoken}."
@@ -430,6 +539,16 @@ def receipt_ride(driver: str, plate: str, pickup: str, destination: str, fare: i
             f"ஓட்டுநர்: {driver}.\n"
             f"வண்டி: {plate}.\n"
             f"கட்டணம்: {format_amount(fare)}, நேரம்: {eta} நிமிடம்."
+        )
+    if lang == "mr":
+        return (
+            f"[SMS Receipt]\n"
+            f"प्रवास नोंदणी पूर्ण झाली.\n"
+            f"पिकअप: {pickup}.\n"
+            f"ठिकाण: {destination}.\n"
+            f"ड्रायव्हर: {driver}.\n"
+            f"गाडी: {plate}.\n"
+            f"भाडे: {format_amount(fare)}, वेळ: {eta} मिनिटे."
         )
     if lang == "hinglish":
         return (
@@ -463,6 +582,15 @@ def receipt_food(restaurant: str, items: list[tuple[str, int]], address: str, to
             f"முகவரி: {address}.\n"
             f"மொத்தம்: {format_amount(total)}, நேரம்: {eta} நிமிடம்."
         )
+    if lang == "mr":
+        return (
+            f"[SMS Receipt]\n"
+            f"ऑर्डर पक्की झाली.\n"
+            f"हॉटेल: {restaurant}.\n"
+            f"पदार्थ: {item_text}.\n"
+            f"पत्ता: {address}.\n"
+            f"एकूण: {format_amount(total)}, वेळ: {eta} मिनिटे."
+        )
     if lang == "hinglish":
         return (
             f"[SMS Receipt]\n"
@@ -493,6 +621,15 @@ def receipt_paperwork(name: str, card_no: str, reference: str, helpline: str, la
             f"அட்டை எண்: {card_spoken}.\n"
             f"குறிப்பு எண்: {reference}.\n"
             f"உதவி எண்: {helpline_spoken}."
+        )
+    if lang == "mr":
+        return (
+            f"[DEMO Receipt]\n"
+            f"रेशन कार्ड नूतनीकरण.\n"
+            f"नाव: {name}.\n"
+            f"कार्ड नंबर: {card_spoken}.\n"
+            f"नोंदणी क्रमांक: {reference}.\n"
+            f"मदत क्रमांक: {helpline_spoken}."
         )
     if lang == "hinglish":
         return (
@@ -528,6 +665,16 @@ def confidence_retry_narrow(slot: str, lang: str) -> str:
         }
         slot_label = ta_slots.get(slot.lower(), slot)
         return f"மன்னிக்கவும், {slot_label} தெளிவாக புரியவில்லை. மீண்டும் சொல்லுங்கள்."
+    if lang == "mr":
+        mr_slots = {
+            "pickup": "पिकअप ठिकाण",
+            "destination": "जाण्याचे ठिकाण",
+            "delivery area": "डिलिव्हरी परिसर",
+            "restaurant": "हॉटेल",
+            "item": "पदार्थ",
+        }
+        slot_label = mr_slots.get(slot.lower(), slot)
+        return f"माफ करा, {slot_label} नीट समजले नाही. पुन्हा सांगा."
     if lang == "hinglish":
         return f"Samajh nahi aaya. {slot} phir bataiye."
     return f"Thoda samajh nahi aaya. {slot} phir se bataiye."
@@ -537,6 +684,8 @@ def confidence_retry_choices(choices: list[str], lang: str) -> str:
     opts = "\n".join(f"{i+1}. {c}" for i, c in enumerate(choices[:3]))
     if lang == "ta":
         return f"இதில் ஒன்றைத் தேர்ந்தெடுங்கள்:\n{opts}"
+    if lang == "mr":
+        return f"यापैकी एक निवडा:\n{opts}"
     if lang == "hinglish":
         return f"In mein se chunein:\n{opts}"
     return f"In mein se koi ek chunein:\n{opts}"
@@ -545,6 +694,8 @@ def confidence_retry_choices(choices: list[str], lang: str) -> str:
 def silence_reprompt(lang: str) -> str:
     if lang == "ta":
         return "அங்கே இருக்கிறீர்களா? மீண்டும் சொல்லுங்கள்."
+    if lang == "mr":
+        return "तुम्ही तिथे आहात का? कृपया बोला."
     if lang == "hinglish":
         return "Aap wahan hain? Kuch bataiye."
     return "Aap wahan hain? Kuch bataiye."
@@ -553,6 +704,8 @@ def silence_reprompt(lang: str) -> str:
 def silence_goodbye(lang: str) -> str:
     if lang == "ta":
         return "30 நிமிடத்தில் திரும்ப அழைக்கவும். அழைப்பை நிறுத்துகிறோம்."
+    if lang == "mr":
+        return "30 मिनिटात पुन्हा कॉल करा. कॉल बंद करत आहोत."
     if lang == "hinglish":
         return "30 minute mein wapas call karein. Call band kar rahe hain."
     return "30 minute mein wapas call karein. Aapki jaankari save hai."
@@ -568,10 +721,10 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
         destination = slots.get("destination")
         details = []
         if pickup:
-            p_lbl = "புறப்படும் இடம்" if lang == "ta" else "Pickup"
+            p_lbl = "புறப்படும் இடம்" if lang == "ta" else ("पिकअप" if lang == "mr" else "Pickup")
             details.append(f"{p_lbl}: {pickup}")
         if destination:
-            d_lbl = "செல்லும் இடம்" if lang == "ta" else ("Drop" if lang == "hinglish" else "Destination")
+            d_lbl = "செல்லும் இடம்" if lang == "ta" else ("ठिकाण" if lang == "mr" else ("Drop" if lang == "hinglish" else "Destination"))
             details.append(f"{d_lbl}: {destination}")
         detail_line = f"\n{', '.join(details)}." if details else ""
         if lang == "ta":
@@ -579,6 +732,12 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
                 f"வணக்கம்! உங்கள் பழைய சவாரி கோரிக்கை உள்ளது."
                 f"{detail_line}\n"
                 f"தொடரட்டுமா?"
+            )
+        if lang == "mr":
+            return (
+                f"नमस्कार! तुमची आधीची प्रवास विनंती आहे."
+                f"{detail_line}\n"
+                f"सुरू ठेवू का?"
             )
         if lang == "hinglish":
             return (
@@ -597,6 +756,10 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
             if restaurant:
                 return f"வணக்கம்! உங்கள் {restaurant} ஆர்டர் உள்ளது. தொடரட்டுமா?"
             return "வணக்கம்! உங்கள் பழைய உணவு ஆர்டர் உள்ளது. தொடரட்டுமா?"
+        if lang == "mr":
+            if restaurant:
+                return f"नमस्कार! तुमची {restaurant} ऑर्डर आहे. सुरू ठेवू का?"
+            return "नमस्कार! तुमची आधीची जेवणाची ऑर्डर आहे. सुरू ठेवू का?"
         if lang == "hinglish":
             if restaurant:
                 return f"Namaste! Aapka {restaurant} order tha. Continue karein?"
@@ -607,28 +770,47 @@ def resume_summary(flow: str, step: str, slots: dict, lang: str) -> str:
     if flow == "paperwork_flow":
         if lang == "ta":
             return "வணக்கம்! ரேஷன் கார்டு படிவம் தொடரட்டுமா?"
+        if lang == "mr":
+            return "नमस्कार! रेशन कार्ड अर्ज पुढे सुरू ठेवू का?"
         if lang == "hinglish":
             return "Namaste! Ration card renewal continue karein?"
         return "Namaste! Ration card renewal jaari rakhein?"
+    if flow == "pack_flow":
+        pack_title = slots.get("pack_title") or ""
+        if lang == "ta":
+            return "வணக்கம்! உங்கள் பழைய சேவை கோரிக்கை உள்ளது. தொடரட்டுமா?"
+        if lang == "mr":
+            return f"नमस्कार! तुमची आधीची {pack_title or 'सेवा'} विनंती आहे. सुरू ठेवू का?"
+        if lang == "hinglish":
+            return f"Namaste! Aapki {pack_title or 'service'} request mili. Continue karein?"
+        return f"Namaste! Aapki {pack_title or 'service'} request mili. Jaari rakhein?"
     if lang == "ta":
         return "வணக்கம்! பழைய கோரிக்கை உள்ளது. தொடரட்டுமா?"
+    if lang == "mr":
+        return "नमस्कार! आधीची विनंती आहे. सुरू ठेवू का?"
     return "Namaste! Pehle wali request mili. Jaari rakhein?"
 
 
 def resume_declined(lang: str) -> str:
     if lang == "ta":
         return "சரி. புதிதாக தொடங்குவோம். என்ன வேண்டும்?"
+    if lang == "mr":
+        return "ठीक आहे. नवीन काम सुरू करूया. काय हवे?"
     if lang == "hinglish":
         return "Theek hai. Nayi request batayein."
     return "Theek hai. Nayi request batayein."
 
 
 def finish_current_first(flow: str, lang: str) -> str:
-    names = {"ride_flow": "ride", "food_flow": "food order", "paperwork_flow": "ration card"}
-    ta_names = {"ride_flow": "சவாரி", "food_flow": "உணவு ஆர்டர்", "paperwork_flow": "ரேஷன் கார்டு"}
+    names = {"ride_flow": "ride", "food_flow": "food order", "paperwork_flow": "ration card", "pack_flow": "service request"}
+    ta_names = {"ride_flow": "சவாரி", "food_flow": "உணவு ஆர்டர்", "paperwork_flow": "ரேஷன் கார்டு", "pack_flow": "சேவை"}
+    mr_names = {"ride_flow": "रिक्षा प्रवास", "food_flow": "जेवण ऑर्डर", "paperwork_flow": "रेशन कार्ड", "pack_flow": "सेवा विनंती"}
     if lang == "ta":
         name = ta_names.get(flow, "கோரிக்கையை")
         return f"முதலில் இந்த {name} முடிக்க வேண்டும். ரத்து செய்யட்டுமா?"
+    if lang == "mr":
+        name = mr_names.get(flow, "काम")
+        return f"आधी हे {name} पूर्ण करूया. रद्द करू का?"
     name = names.get(flow, "current task")
     if lang == "hinglish":
         return f"Pehle yeh {name} finish karein. Cancel karein?"

@@ -14,6 +14,7 @@ class DialogueState(str, Enum):
     RIDE_FLOW = "ride_flow"
     FOOD_FLOW = "food_flow"
     PAPERWORK_FLOW = "paperwork_flow"
+    PACK_FLOW = "pack_flow"
     RECOVERY = "recovery"
     RESUME_AFTER_DROP = "resume_after_drop"
     COMPLETED = "completed"
@@ -24,9 +25,9 @@ class DialogueSession:
     session_id: str
     caller_phone: str
     caller_name: Optional[str] = None
-    language: str = "hi"            # "hi" | "hinglish" | "ta"
+    language: str = "hi"            # "hi" | "hinglish" | "ta" | "mr"
     state: DialogueState = DialogueState.GREETING
-    active_flow: Optional[str] = None  # "ride_flow" | "food_flow" | "paperwork_flow"
+    active_flow: Optional[str] = None  # "ride_flow" | "food_flow" | "paperwork_flow" | "pack_flow"
     sub_step: str = "start"
 
     # Ride slots
@@ -47,6 +48,12 @@ class DialogueSession:
     paper_editing_field: bool = False
     paperwork_overrides: dict = field(default_factory=dict)
     paperwork_done: bool = False
+
+    # Declarative Pack Flow (BFSI, Healthcare, etc.)
+    active_pack_id: Optional[str] = None
+    pack_step_index: int = 0
+    pack_slots: dict = field(default_factory=dict)
+    pack_committed: bool = False
 
     # Recovery / retry
     slot_retry_counts: dict = field(default_factory=dict)   # slot -> count
@@ -94,6 +101,7 @@ class DialogueSession:
             or self.booking_committed
             or self.food_ordered
             or self.paperwork_done
+            or self.pack_committed
         )
 
     def to_dict(self) -> dict:
@@ -116,6 +124,10 @@ class DialogueSession:
             "food_ordered": self.food_ordered,
             "paper_field_index": self.paper_field_index,
             "paperwork_done": self.paperwork_done,
+            "active_pack_id": self.active_pack_id,
+            "pack_step_index": self.pack_step_index,
+            "pack_slots": self.pack_slots,
+            "pack_committed": self.pack_committed,
             "silence_timeout_count": self.silence_timeout_count,
             "dropped_at": self.dropped_at,
             "created_at": self.created_at,

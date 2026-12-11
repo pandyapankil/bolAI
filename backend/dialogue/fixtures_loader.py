@@ -33,16 +33,16 @@ def normalize_phone(phone: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Landmarks (with Devanagari / Tamil spoken recognizer aliases)
+# Landmarks (with Devanagari / Tamil / Marathi spoken recognizer aliases)
 # ---------------------------------------------------------------------------
 
 _LANDMARK_INDIC_ALIASES: dict[str, list[str]] = {
     "Sai Baba Mandir": [
-        "साईं बाबा मंदिर", "साई बाबा मंदिर", "मंदिर",
+        "साईं बाबा मंदिर", "साई बाबा मंदिर", "साईबाबा मंदिर", "मंदिर",
         "சாய் பாபா மந்திர்", "சாய்பாபா கோவில்", "கோவில்", "மந்திர்",
     ],
     "Sharma ji ki Dukaan": [
-        "शर्मा जी की दुकान", "किराना", "दुकान",
+        "शर्मा जी की दुकान", "शर्माजीचे दुकान", "किराना", "दुकान",
         "சர்மா கடை", "மளிகை கடை", "கடை",
     ],
     "Rajiv Chowk Metro": [
@@ -54,7 +54,7 @@ _LANDMARK_INDIC_ALIASES: dict[str, list[str]] = {
         "இந்திரா நகர் கேட்", "இந்திரா நகர்",
     ],
     "Railway Station": [
-        "रेलवे स्टेशन", "स्टेशन",
+        "रेलवे स्टेशन", "रेल्वे स्टेशन", "स्टेशन",
         "ரயில் நிலையம்", "ரயில்வே ஸ்டேஷன்", "ஸ்டேஷன்",
     ],
 }
@@ -97,7 +97,7 @@ EXTERNAL_PLACES = {
     "bangalore", "bengaluru", "chennai", "hyderabad", "kolkata", "lucknow",
     "chandigarh", "noida", "gurgaon", "gurugram", "faridabad", "varanasi",
     "patna", "bhopal", "indore", "ahmedabad", "surat",
-    "जयपुर", "दिल्ली", "मुंबई", "नोएडा", "गुड़गांव",
+    "जयपुर", "दिल्ली", "मुंबई", "पुणे", "नोएडा", "गुड़गांव",
     "ஜெய்ப்பூர்", "டெல்லி", "மும்பை", "சென்னை", "மதுரை",
 }
 
@@ -105,7 +105,7 @@ EXTERNAL_PLACE_PHRASES = ("new delhi", "hawa mahal", "taj mahal", "india gate", 
 
 _LOCAL_AREA_TOKENS = {
     "indirapuram", "waala", "wala", "wali", "local", "yahan", "yahin", "demo", "ghaziabad",
-    "इंदिरापुरम", "वाला", "वाली", "यहीं", "यहाँ", "இந்திராபுரம்",
+    "इंदिरापुरम", "वाला", "वाली", "यहीं", "यहाँ", "येथील", "இந்திராபுரம்",
 }
 
 _BENIGN_TURN_TOKENS = {
@@ -124,10 +124,13 @@ _BENIGN_TURN_TOKENS = {
     "lena", "le", "lo", "do", "de", "dena", "haan", "ha", "yes", "ok", "okay",
     "theek", "thik", "nahi", "no", "not", "1", "2", "3", "one", "two", "three",
     # Hindi Devanagari conversational tokens
-    "नमस्ते", "से", "तक", "को", "में", "पर", "पे", "के", "का", "की", "पास", "नजदीक",
+    "नमस्ते", "से", "तक", "को", "में", "पर", "पे", "के", "का", "की", "पास", "जवळ", "नजदीक",
     "जाना", "जाऊंगा", "जाऊंगी", "आना", "चाहिए", "चाहते", "बुक", "करना", "करो", "करें",
     "है", "हैं", "हो", "ऑटो", "कार", "राइड", "पिकअप", "सवार", "पहुंचना", "खाना",
     "ऑर्डर", "डिलीवरी", "पता", "जी", "भाई", "हाँ", "हां", "नहीं", "ठीक",
+    # Marathi conversational tokens
+    "नमस्कार", "पासून", "पर्यंत", "जायचे", "जायचं", "पाहिजे", "आहे", "आहेत",
+    "रिक्षा", "गाडी", "जेवण", "करायचे", "करा", "होय", "नाही", "नको", "कुठे", "कुठून",
     # Tamil conversational tokens
     "வணக்கம்", "தமிழில்", "பேசுங்கள்", "இருந்து", "இல்", "போக", "செல்ல", "வேண்டும்",
     "அருகில்", "பக்கம்", "ஆட்டோ", "கார்", "பயணம்", "டெலிவரி", "ஆர்டர்", "உதவி",
@@ -206,7 +209,7 @@ VAGUE_PICKUP_PHRASES = {
     "ghar", "ghar se", "yahin", "yahin se", "yahan", "yahan se",
     "idhar", "here", "home", "apne ghar", "apna ghar",
     "ghar pe", "ghar par",
-    "घर", "घर से", "यहीं से", "यहाँ से", "यहां से",
+    "घर", "घर से", "यहीं से", "यहाँ से", "यहां से", "घरातून", "इथून",
     "வீடு", "வீட்டில் இருந்து", "இங்கிருந்து",
 }
 
@@ -235,7 +238,7 @@ def is_external_confirmation(text: str) -> bool:
     return any(p in low for p in (
         "kisi aur", "aur shehar", "aur shahar", "doosra", "doosre", "dusra", "dusre",
         "bahar", "other city", "outside", "different",
-        "किसी और", "दूसरे शहर", "बाहर", "வேறு ஊர்", "வெளியூர்",
+        "किसी और", "दूसरे शहर", "बाहर", "दुसऱ्या", "வேறு ஊர்", "வெளியூர்",
     ))
 
 
@@ -321,8 +324,8 @@ class RideOption:
         t = nlu.normalize_indic(text).lower()
         return (
             self.type in t
-            or (self.type == "auto" and any(w in t for w in ("auto", "rickshaw", "ऑटो", "रिक्शा", "ஆட்டோ")))
-            or (self.type == "car" and any(w in t for w in ("car", "cab", "taxi", "कार", "टैक्सी", "कैब", "கார்", "டாக்ஸி")))
+            or (self.type == "auto" and any(w in t for w in ("auto", "rickshaw", "ऑटो", "रिक्शा", "रिक्षा", "ஆட்டோ")))
+            or (self.type == "car" and any(w in t for w in ("car", "cab", "taxi", "कार", "टैक्सी", "कैब", "गाडी", "கார்", "டாக்ஸி")))
         )
 
 
@@ -362,6 +365,14 @@ PAPERWORK_LABELS_TAMIL = {
     "mock_id": "அடையாள எண்",
 }
 
+PAPERWORK_LABELS_MARATHI = {
+    "full_name": "नाव",
+    "ration_card_number": "रेशन कार्ड नंबर",
+    "address_landmark": "पत्ता",
+    "mobile": "मोबाईल नंबर",
+    "mock_id": "ओळखपत्र",
+}
+
 
 # ---------------------------------------------------------------------------
 # Callers
@@ -372,13 +383,15 @@ class CallerProfile:
         self.name: str = d["name"]
         self.phone: str = d["phone"]
         self.age: int = d["age"]
-        self.language: str = d["language"]   # "haryanvi_hindi" | "tamil" | "hinglish"
+        self.language: str = d["language"]   # "haryanvi_hindi" | "tamil" | "hinglish" | "marathi"
         self.traits: list[str] = d.get("traits", [])
 
     @property
     def lang_code(self) -> str:
         if self.language == "tamil":
             return "ta"
+        if self.language == "marathi":
+            return "mr"
         if self.language == "hinglish":
             return "hinglish"
         return "hi"

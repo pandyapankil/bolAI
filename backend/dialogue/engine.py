@@ -1,7 +1,7 @@
 """
 Pure-Python dialogue state machine.
-Implements all SPEC §2–4 rules deterministically.
-No external API calls. All content from fixtures.json.
+Implements all SPEC §2–4 rules + Round 3 declarative workflow packs & Marathi support.
+No external API calls. All core data from fixtures.json & packs/*.json.
 """
 from __future__ import annotations
 import uuid
@@ -11,7 +11,7 @@ from typing import Optional
 from .models import DialogueSession, DialogueState
 from .fixtures_loader import (
     LANDMARKS, RIDES, RESTAURANTS, DRIVER, PAPERWORK, PAPERWORK_FIELDS,
-    PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL,
+    PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL, PAPERWORK_LABELS_MARATHI,
     resolve_landmark, ambiguous_landmarks, is_vague_pickup, has_external_place,
     inspect_landmark_candidate, is_home_pickup, is_local_confirmation, is_external_confirmation,
     resolve_restaurant, resolve_ride,
@@ -20,6 +20,7 @@ from .fixtures_loader import (
 from .language import update_session_language, is_language_switch_only
 from .formatter import digits_spaced, chars_spaced, clamp_spoken_sentences
 from . import nlu
+from . import pack_runner
 from . import templates as T
 
 
@@ -57,6 +58,14 @@ class DialogueEngine:
 
     def __init__(self):
         pass
+
+    @staticmethod
+    def _paperwork_label(field_name: str, lang: str) -> str:
+        if lang == "ta":
+            return PAPERWORK_LABELS_TAMIL.get(field_name, field_name)
+        if lang == "mr":
+            return PAPERWORK_LABELS_MARATHI.get(field_name, field_name)
+        return PAPERWORK_LABELS.get(field_name, field_name)
 
     @staticmethod
     def _reply_turn(
@@ -98,6 +107,12 @@ class DialogueEngine:
         session = self._make_session(caller_phone, dropped_session, caller_name=caller_name)
         reply = self._opening_greeting(session, is_redial=(dropped_session is not None))
         return self._reply_turn(reply, session)
+
+    def _detect_any_intent(self, text: str) -> str:
+        pack_intent = pack_runner.detect_pack_intent(text)
+        if pack_intent:
+            return pack_intent
+        return nlu.detect_intent(text)
 
     def process_turn(self, session: DialogueSession, text: str,
                      confidence: Optional[float] = None,
@@ -150,16 +165,19 @@ class DialogueEngine:
             DialogueState.RIDE_FLOW,
             DialogueState.FOOD_FLOW,
             DialogueState.PAPERWORK_FLOW,
+            DialogueState.PACK_FLOW,
         ):
-            detected_intent = nlu.detect_intent(text)
+            detected_intent = self._detect_any_intent(text)
             flow_intent_map = {
                 "ride_flow": "ride",
                 "food_flow": "food",
                 "paperwork_flow": "paperwork",
+                "pack_flow": f"pack:{session.active_pack_id}" if session.active_pack_id else "pack",
             }
             current_intent = flow_intent_map.get(session.active_flow)
+            is_known_intent = detected_intent in ("ride", "food", "paperwork") or detected_intent.startswith("pack:")
             if (
-                detected_intent in ("ride", "food", "paperwork")
+                is_known_intent
                 and detected_intent != current_intent
                 and not self._utterance_fits_current_step(session, text)
             ):
@@ -182,6 +200,8 @@ class DialogueEngine:
             return self._handle_food(session, text, confidence, is_obscured)
         if state == DialogueState.PAPERWORK_FLOW:
             return self._handle_paperwork(session, text, confidence, is_obscured)
+        if state == DialogueState.PACK_FLOW:
+            return self._handle_pack(session, text, confidence, is_obscured)
         if state == DialogueState.RECOVERY:
             return self._handle_recovery(session, text, confidence, is_obscured)
         if state == DialogueState.COMPLETED:
@@ -195,8 +215,10 @@ class DialogueEngine:
                     return self._reply_turn(T.already_booked(lang), session, guardrail=idem_guard)
                 if session.active_flow == "food_flow" and session.food_ordered and nlu.is_affirmative(text):
                     return self._reply_turn(T.already_booked(lang), session, guardrail=idem_guard)
-                new_intent = nlu.detect_intent(text)
-                if new_intent in ("ride", "food", "paperwork"):
+                if session.active_flow == "pack_flow" and session.pack_committed and nlu.is_affirmative(text):
+                    return self._reply_turn(T.already_booked(lang), session, guardrail=idem_guard)
+                new_intent = self._detect_any_intent(text)
+                if new_intent in ("ride", "food", "paperwork") or new_intent.startswith("pack:"):
                     self._reset_active_flow(session)
                     return self._start_intent(session, new_intent, text)
 
@@ -257,6 +279,13 @@ class DialogueEngine:
                 return True
             if session.sub_step == "add_items" and bool(nlu.parse_food_items(text)):
                 return True
+        if session.state == DialogueState.PACK_FLOW and session.active_pack_id:
+            pack = pack_runner.PACKS.get(session.active_pack_id)
+            if pack and session.sub_step != "confirm_pack":
+                steps = pack.get("steps", [])
+                if 0 <= session.pack_step_index < len(steps):
+                    if pack_runner.match_step_option(steps[session.pack_step_index], text) is not None:
+                        return True
         return False
 
     def _reset_active_flow(self, session: DialogueSession):
@@ -276,6 +305,10 @@ class DialogueEngine:
         session.paper_editing_field = False
         session.paperwork_overrides = {}
         session.paperwork_done = False
+        session.active_pack_id = None
+        session.pack_step_index = 0
+        session.pack_slots = {}
+        session.pack_committed = False
         session.pending_choices = []
         session.pending_slot = None
         session.slot_retry_counts = {}
@@ -325,9 +358,18 @@ class DialogueEngine:
                 if session.paper_editing_field:
                     idx = session.paper_field_index
                     field_name = PAPERWORK_FIELDS[idx]
-                    label = (PAPERWORK_LABELS_TAMIL if lang == "ta" else PAPERWORK_LABELS).get(field_name, field_name)
+                    label = self._paperwork_label(field_name, lang)
                     return T.paperwork_ask_field_edit(label, lang)
                 return self._paperwork_field_question(session)
+        if session.state == DialogueState.PACK_FLOW and session.active_pack_id:
+            pack = pack_runner.PACKS.get(session.active_pack_id)
+            if pack:
+                if session.sub_step == "confirm_pack":
+                    return pack_runner.format_confirm_read_back(pack, session.pack_slots, lang)
+                steps = pack.get("steps", [])
+                if steps:
+                    idx = max(0, min(session.pack_step_index, len(steps) - 1))
+                    return pack_runner.format_step_prompt(pack, idx, lang)
         return T.ask_service(lang)
 
     # -----------------------------------------------------------------------
@@ -364,6 +406,10 @@ class DialogueEngine:
                 food_ordered=dropped_session.get("food_ordered", False),
                 paper_field_index=dropped_session.get("paper_field_index", 0),
                 paperwork_done=dropped_session.get("paperwork_done", False),
+                active_pack_id=dropped_session.get("active_pack_id"),
+                pack_step_index=dropped_session.get("pack_step_index", 0),
+                pack_slots=dropped_session.get("pack_slots", {}) or {},
+                pack_committed=dropped_session.get("pack_committed", False),
                 resumed=False,
             )
 
@@ -392,7 +438,7 @@ class DialogueEngine:
                 self._session_slots(session),
                 lang,
             )
-            opening = T.OPENING_TA if lang == "ta" else T.OPENING_HI
+            opening = T.OPENING_TA if lang == "ta" else (T.OPENING_MR if lang == "mr" else T.OPENING_HI)
             if opening not in summary:
                 return f"{opening} {summary}"
             return summary
@@ -414,7 +460,7 @@ class DialogueEngine:
             if low_conf or text.strip() in ("", "..."):
                 return self._reply_turn(T.greeting_unknown(lang), session)
 
-            if nlu.detect_intent(text) != "unknown":
+            if self._detect_any_intent(text) != "unknown":
                 session.caller_name = "Caller"
                 return self._route_intent(session, text, confidence)
 
@@ -570,6 +616,18 @@ class DialogueEngine:
             reply = self._paperwork_field_question(session)
             return self._reply_turn(reply, session)
 
+        if flow == "pack_flow" and session.active_pack_id:
+            pack = pack_runner.PACKS.get(session.active_pack_id)
+            if pack and pack.get("steps"):
+                steps = pack["steps"]
+                if saved_step == "confirm_pack" or session.pack_step_index >= len(steps):
+                    session.sub_step = "confirm_pack"
+                    return self._reply_turn(pack_runner.format_confirm_read_back(pack, session.pack_slots, lang), session)
+                idx = max(0, min(session.pack_step_index, len(steps) - 1))
+                session.pack_step_index = idx
+                session.sub_step = f"pack_step_{idx}_{steps[idx]['slot']}"
+                return self._reply_turn(pack_runner.format_step_prompt(pack, idx, lang), session)
+
         session.sub_step = "ask_service"
         return self._reply_turn(T.ask_service(lang), session)
 
@@ -578,7 +636,7 @@ class DialogueEngine:
     # -----------------------------------------------------------------------
 
     def _route_intent(self, session: DialogueSession, text: str, confidence: float) -> TurnResult:
-        intent = nlu.detect_intent(text)
+        intent = self._detect_any_intent(text)
         return self._start_intent(session, intent, text)
 
     def _start_intent(self, session: DialogueSession, intent: str, text: str) -> TurnResult:
@@ -703,7 +761,7 @@ class DialogueEngine:
                 )
 
             lm, qual = inspect_landmark_candidate(text) if text else (None, None)
-            dest_cued = bool(text and any(w in text.lower() for w in ("jaana", "jana", "to ", "जाना", "போக")))
+            dest_cued = bool(text and any(w in text.lower() for w in ("jaana", "jana", "to ", "जाना", "जायचे", "जायचं", "போக")))
             if qual:
                 slot = "destination" if dest_cued else "pickup"
                 session.pending_local_landmark = qual
@@ -755,6 +813,33 @@ class DialogueEngine:
             session.active_flow = "paperwork_flow"
             session.sub_step = "confirm_intent"
             return self._reply_turn(T.paperwork_confirm_intent(lang), session)
+
+        if intent.startswith("pack:"):
+            pack_id = intent.split(":", 1)[1]
+            pack = pack_runner.PACKS.get(pack_id)
+            if pack and pack.get("steps"):
+                steps = pack["steps"]
+                session.state = DialogueState.PACK_FLOW
+                session.active_flow = "pack_flow"
+                session.active_pack_id = pack_id
+                session.pack_step_index = 0
+                session.pack_slots = {}
+                session.pack_committed = False
+                session.sub_step = f"pack_step_0_{steps[0]['slot']}"
+
+                first_opt = pack_runner.match_step_option(steps[0], text) if text else None
+                if first_opt:
+                    session.pack_slots[steps[0]["slot"]] = first_opt["value"]
+                    if "amount" in first_opt:
+                        session.pack_slots["_amount"] = first_opt["amount"]
+                    if len(steps) > 1:
+                        session.pack_step_index = 1
+                        session.sub_step = f"pack_step_1_{steps[1]['slot']}"
+                        return self._reply_turn(pack_runner.format_step_prompt(pack, 1, lang), session)
+                    session.sub_step = "confirm_pack"
+                    return self._reply_turn(pack_runner.format_confirm_read_back(pack, session.pack_slots, lang), session)
+
+                return self._reply_turn(pack_runner.format_step_prompt(pack, 0, lang), session)
 
         helpline = PAPERWORK["helpline"]
         return self._reply_turn(T.unknown_task_helpline(helpline, lang), session)
@@ -1454,7 +1539,7 @@ class DialogueEngine:
         if step.startswith("confirm_field_"):
             idx = session.paper_field_index
             field_name = PAPERWORK_FIELDS[idx]
-            label = (PAPERWORK_LABELS_TAMIL if lang == "ta" else PAPERWORK_LABELS).get(field_name, field_name)
+            label = self._paperwork_label(field_name, lang)
 
             if low_conf:
                 if session.paper_editing_field:
@@ -1502,7 +1587,7 @@ class DialogueEngine:
         else:
             spoken_value = raw_value
 
-        label = (PAPERWORK_LABELS_TAMIL if lang == "ta" else PAPERWORK_LABELS).get(field_name, field_name)
+        label = self._paperwork_label(field_name, lang)
         return T.paperwork_field_question(label, spoken_value, lang)
 
     def _paperwork_complete(self, session: DialogueSession) -> TurnResult:
@@ -1553,6 +1638,118 @@ class DialogueEngine:
         )
 
     # -----------------------------------------------------------------------
+    # PACK_FLOW (Declarative JSON Workflow Packs)
+    # -----------------------------------------------------------------------
+
+    def _handle_pack(self, session: DialogueSession, text: str,
+                     confidence: float, is_obscured: bool = False) -> TurnResult:
+        lang = session.language
+        low_conf = confidence < 0.7 or is_obscured
+        pack_id = session.active_pack_id or ""
+        pack = pack_runner.PACKS.get(pack_id)
+        if not pack or not pack.get("steps"):
+            self._reset_active_flow(session)
+            return self._reply_turn(T.ask_service(lang), session)
+
+        steps = pack["steps"]
+
+        if session.sub_step == "confirm_pack":
+            if low_conf:
+                return self._reply_turn(
+                    pack_runner.format_confirm_read_back(pack, session.pack_slots, lang),
+                    session,
+                    guardrail={
+                        "kind": "low_conf_retry",
+                        "label": "Low-Confidence Guard",
+                        "detail": "Low-confidence approval blocked — 0 records committed",
+                    },
+                )
+            if nlu.is_affirmative(text):
+                if session.pack_committed:
+                    return self._reply_turn(T.already_booked(lang), session)
+                session.pack_committed = True
+                session.state = DialogueState.COMPLETED
+                session.sub_step = "completed"
+
+                spoken_reply = pack_runner.format_pack_committed(pack, lang)
+                receipt_text = pack_runner.format_pack_receipt(pack, session.pack_slots, lang)
+                title = pack_runner.localized_text(pack.get("title", {}), lang)
+                clean_slots = {k: v for k, v in session.pack_slots.items() if not k.startswith("_")}
+                receipt = {
+                    "type": f"pack:{pack_id}",
+                    "caller_phone": session.caller_phone,
+                    "caller_name": session.caller_name,
+                    "language": lang,
+                    "summary": f"{title} — {', '.join(str(v) for v in clean_slots.values())}",
+                    "spoken_text": spoken_reply,
+                    "payload": {
+                        "pack_id": pack_id,
+                        "domain": pack.get("domain", "custom"),
+                        "slots": clean_slots,
+                        "amount": session.pack_slots.get("_amount"),
+                        "reference": pack.get("reference_code"),
+                        "helpline": pack.get("helpline"),
+                    },
+                    "receipt_text": receipt_text,
+                }
+                return self._reply_turn(spoken_reply, session, receipt=receipt, sms=receipt_text, call_ended=True)
+
+            if nlu.is_negative(text):
+                self._reset_active_flow(session)
+                return self._reply_turn(
+                    T.ask_service(lang),
+                    session,
+                    guardrail={
+                        "kind": "consent_blocked",
+                        "label": "Workflow Cancelled Safely",
+                        "detail": "Negation detected — 0 records committed",
+                    },
+                )
+
+            return self._reply_turn(
+                pack_runner.format_confirm_read_back(pack, session.pack_slots, lang),
+                session,
+                guardrail={
+                    "kind": "consent_blocked",
+                    "label": "Consent Gate Blocked",
+                    "detail": "Ambiguous/quoted reply rejected — explicit consent required",
+                },
+            )
+
+        idx = max(0, min(session.pack_step_index, len(steps) - 1))
+        step = steps[idx]
+
+        if low_conf:
+            return self._reply_turn(
+                pack_runner.format_step_prompt(pack, idx, lang),
+                session,
+                guardrail={
+                    "kind": "low_conf_retry",
+                    "label": "Low-Confidence Guard",
+                    "detail": f"Unclear selection for {step['slot']} — re-prompting options",
+                },
+            )
+
+        if nlu.is_negative(text) and any(w in text.lower() for w in ("cancel", "band", "रद्द", "ரத்து")):
+            self._reset_active_flow(session)
+            return self._reply_turn(T.ask_service(lang), session)
+
+        opt = pack_runner.match_step_option(step, text)
+        if opt:
+            session.pack_slots[step["slot"]] = opt["value"]
+            if "amount" in opt:
+                session.pack_slots["_amount"] = opt["amount"]
+            next_idx = idx + 1
+            session.pack_step_index = next_idx
+            if next_idx < len(steps):
+                session.sub_step = f"pack_step_{next_idx}_{steps[next_idx]['slot']}"
+                return self._reply_turn(pack_runner.format_step_prompt(pack, next_idx, lang), session)
+            session.sub_step = "confirm_pack"
+            return self._reply_turn(pack_runner.format_confirm_read_back(pack, session.pack_slots, lang), session)
+
+        return self._reply_turn(pack_runner.format_step_prompt(pack, idx, lang), session)
+
+    # -----------------------------------------------------------------------
     # RECOVERY state
     # -----------------------------------------------------------------------
 
@@ -1565,10 +1762,17 @@ class DialogueEngine:
         return self._reply_turn(T.ask_service(session.language), session)
 
     def _session_slots(self, session: DialogueSession) -> dict:
+        pack_title = ""
+        if session.active_pack_id and session.active_pack_id in pack_runner.PACKS:
+            pack_title = pack_runner.localized_text(
+                pack_runner.PACKS[session.active_pack_id].get("title", {}),
+                session.language,
+            )
         return {
             "pickup": session.pickup,
             "destination": session.destination,
             "ride_type": session.ride_type,
             "restaurant": session.restaurant,
             "delivery_address": session.delivery_address,
+            "pack_title": pack_title,
         }

@@ -16,6 +16,7 @@ from collections import deque
 import inspect
 import json
 import logging
+import re
 import struct
 import urllib.error
 import urllib.request
@@ -45,6 +46,29 @@ GEMINI_LIVE_WS_URL = (
     "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 )
 
+_LIVE_NOISE_MARKERS = {
+    "...", "…", "[noise]", "<noise>", "(noise)",
+    "[inaudible]", "<inaudible>", "(inaudible)",
+    "[silence]", "<silence>", "(silence)",
+    "[unintelligible]", "<unintelligible>", "(unintelligible)",
+    "[music]", "<music>", "(music)",
+}
+
+
+def assess_live_transcript(text: str) -> tuple[Optional[float], bool]:
+    """
+    Guard Vertex/Gemini Live `inputTranscription` (which omits acoustic confidence):
+    explicit noise/inaudible tags or punctuation-only fragments are downgraded to
+    confidence=0.0, is_obscured=True so DialogueEngine triggers safe retry instead of guessing.
+    """
+    cleaned = (text or "").strip()
+    low = cleaned.lower()
+    if not cleaned or low in _LIVE_NOISE_MARKERS:
+        return 0.0, True
+    if not any(ch.isalnum() for ch in cleaned):
+        return 0.0, True
+    return None, False
+
 
 def _vertex_live_target() -> Optional[tuple[str, str, str]]:
     project = (
@@ -57,7 +81,6 @@ def _vertex_live_target() -> Optional[tuple[str, str, str]]:
     location = (getattr(config, "VERTEX_LIVE_LOCATION", "") or "asia-south1").strip() or "asia-south1"
     model = (getattr(config, "VERTEX_LIVE_MODEL", "") or "gemini-3.8-live").strip() or "gemini-3.8-live"
     return project, location, model
-
 
 
 def _vertex_live_ws_url(location: str) -> str:
@@ -113,6 +136,14 @@ def _post_gemini_json(model: str, payload: dict, timeout: int = 15) -> Optional[
         return None
 
 
+def _strip_json_fences(raw: str) -> str:
+    s = raw.strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s*```$", "", s)
+    return s.strip()
+
+
 def _parse_asr_body(body: dict, model: str) -> Optional[dict]:
     candidates = body.get("candidates", [])
     if not candidates:
@@ -122,7 +153,12 @@ def _parse_asr_body(body: dict, model: str) -> Optional[dict]:
     if not raw:
         return None
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(_strip_json_fences(raw))
+        if isinstance(parsed, list):
+            if parsed and isinstance(parsed[0], dict):
+                parsed = parsed[0]
+            else:
+                raise ValueError("JSON array does not contain an object")
         if not isinstance(parsed, dict):
             raise ValueError("JSON root is not an object")
         text = str(parsed.get("text", "")).strip()
@@ -164,14 +200,17 @@ async def transcribe_audio_detailed(
         return None
 
     clean_mime = mime_type.split(";")[0].strip() or "audio/webm"
-    lang_label = {"ta": "Tamil", "hinglish": "Hinglish/Hindi", "hi": "Hindi"}.get(
-        language_hint, "Hindi, Hinglish, or Tamil"
-    )
+    lang_label = {
+        "ta": "Tamil",
+        "mr": "Marathi",
+        "hinglish": "Hinglish/Hindi",
+        "hi": "Hindi",
+    }.get(language_hint, "Hindi, Hinglish, Tamil, or Marathi")
     prompt = (
         f"Listen to this caller audio carefully (likely {lang_label} or English, possibly with traffic/TV noise). "
-        f"Transcribe Hindi/Hinglish in clean Roman or Devanagari script (e.g. 'Auto book karna hai', 'Mandir', 'haan', 'nahi') "
+        f"Transcribe Hindi/Hinglish/Marathi in clean Roman or Devanagari script (e.g. 'Auto book karna hai', 'Mandir', 'haan', 'nahi', 'रिक्षा पाहिजे') "
         f"and Tamil speech in Tamil script (e.g. 'தமிழில் பேசுங்கள்', 'ஆம்'). "
-        f"Return strict JSON with keys: "
+        f"Return a single strict JSON object (not an array) with keys: "
         f'"text" (verbatim transcription; use "..." if unintelligible), '
         f'"confidence" (float 0.0 to 1.0 reflecting speech clarity), '
         f'"is_obscured" (boolean true if heavy noise, silence, or cut-off speech obscures words).'
@@ -249,7 +288,7 @@ async def transcribe_audio_with_gemini(
 
 
 def _tts_payload(text: str, language_hint: str) -> dict:
-    voice_name = {"ta": "Kore", "hinglish": "Puck", "hi": "Aoede"}.get(language_hint, "Aoede")
+    voice_name = {"ta": "Kore", "hinglish": "Puck", "hi": "Aoede", "mr": "Aoede"}.get(language_hint, "Aoede")
     return {
         "contents": [{"role": "user", "parts": [{"text": text.strip()}]}],
         "generationConfig": {
@@ -357,13 +396,17 @@ async def synthesize_speech_with_gemini(
 async def synthesize_speech_edge_tts(text: str, language_hint: str = "hi") -> Optional[bytes]:
     """
     Fallback neural Indic TTS using edge-tts (zero-key, unlimited quota).
-    Produces natural Hindi (hi-IN-MadhurNeural) or Tamil (ta-IN-ValluvarNeural).
+    Produces natural Hindi (hi-IN-MadhurNeural), Tamil (ta-IN-ValluvarNeural), or Marathi (mr-IN-AarohiNeural).
     """
     if not text or not text.strip():
         return None
     try:
         import edge_tts
-        voice = "ta-IN-ValluvarNeural" if language_hint == "ta" else "hi-IN-MadhurNeural"
+        voice = (
+            "ta-IN-ValluvarNeural" if language_hint == "ta"
+            else "mr-IN-AarohiNeural" if language_hint == "mr"
+            else "hi-IN-MadhurNeural"
+        )
         spoken_text = format_tts_text(text.strip(), language_hint)
         comm = edge_tts.Communicate(spoken_text or text.strip(), voice)
         chunks = []
@@ -420,8 +463,8 @@ class GeminiLiveBridge:
         on_audio_out: Optional[Callable[[bytes], Awaitable[None]]] = None,
         on_turn_result: Optional[Callable[[TurnResult], Awaitable[None]]] = None,
         on_reply_complete: Optional[Callable[[], None]] = None,
-        setup_timeout: float = 5.0,
-        tx_idle_flush_seconds: float = 0.35,
+        setup_timeout: float = 10.0,
+        tx_idle_flush_seconds: float = 0.25,
     ):
         self.session = session
         self.engine = engine
@@ -430,22 +473,20 @@ class GeminiLiveBridge:
         self.on_reply_complete = on_reply_complete
         self.setup_timeout = setup_timeout
         self.tx_idle_flush_seconds = tx_idle_flush_seconds
+        self._ws = None
+        self._recv_task: Optional[asyncio.Task] = None
+        self._tx_flush_task: Optional[asyncio.Task] = None
+        self._tx_buffer: list[str] = []
+        self._tx_lock = asyncio.Lock()
+        self._setup_event = asyncio.Event()
+        self._setup_failed = False
+        self._next_reply_id = 1
+        self._active_reply_id: Optional[int] = None
+        self._pending_replies: deque[int] = deque()
+        self.last_spoken_reply_id: Optional[int] = None
         self.is_connected = False
         self.transport: Optional[str] = None
         self.last_error: Optional[str] = None
-        self._ws = None
-        self._recv_task: Optional[asyncio.Task] = None
-        self._setup_event = asyncio.Event()
-        self._setup_failed = False
-
-        # Single caller utterance buffer & reply association
-        self._tx_buffer: list[str] = []
-        self._tx_lock = asyncio.Lock()
-        self._tx_flush_task: Optional[asyncio.Task] = None
-        self._next_reply_id: int = 1
-        self._pending_replies: deque[int] = deque()
-        self._active_reply_id: Optional[int] = None
-        self.last_spoken_reply_id: Optional[int] = None
 
     @classmethod
     def is_available(cls) -> bool:
@@ -511,7 +552,7 @@ class GeminiLiveBridge:
                             {
                                 "text": (
                                     "You are the speech I/O layer for BolAI. "
-                                    "Repeat exact provided prompts verbatim in Hindi, Hinglish, or Tamil. "
+                                    "Repeat exact provided prompts verbatim in Hindi, Hinglish, Tamil, or Marathi. "
                                     "Only speak when given a text message starting with 'Speak this verbatim'; "
                                     "stay completely silent in response to caller audio-only turns. "
                                     "Do not invent fares, landmarks, or bookings."
@@ -662,7 +703,8 @@ class GeminiLiveBridge:
             self._tx_buffer.clear()
         if not combined:
             return
-        turn_res = await self.handle_transcription(combined)
+        conf, obscured = assess_live_transcript(combined)
+        turn_res = await self.handle_transcription(combined, confidence=conf, is_obscured=obscured)
         await self.speak_text(turn_res.reply)
 
     def _complete_active_model_reply(self) -> None:

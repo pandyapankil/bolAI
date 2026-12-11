@@ -72,6 +72,7 @@ const AUTO_LISTEN_ECHO_GUARD_MS = 300
 
 function bcp47ForLang(lang: string): string {
   if (lang === 'ta') return 'ta-IN'
+  if (lang === 'mr') return 'mr-IN'
   if (lang === 'hinglish') return 'en-IN'
   return 'hi-IN'
 }
@@ -161,6 +162,8 @@ function numToEnglish(n: number): string {
   return String(n).split('').map(c => ENGLISH_0_19[Number(c)]).join(' ')
 }
 
+const MARATHI_DIGITS = ['शून्य', 'एक', 'दोन', 'तीन', 'चार', 'पाच', 'सहा', 'सात', 'आठ', 'नऊ']
+
 function numToWordsForLang(n: number, lang: string): string {
   if (lang === 'ta') return numToTamil(n)
   if (lang === 'hinglish') return numToEnglish(n)
@@ -170,6 +173,7 @@ function numToWordsForLang(n: number, lang: string): string {
 function digitToWordForLang(d: string, lang: string): string {
   const i = Number(d)
   if (lang === 'ta') return TAMIL_DIGITS[i] ?? d
+  if (lang === 'mr') return MARATHI_DIGITS[i] ?? d
   if (lang === 'hinglish') return ENGLISH_0_19[i] ?? d
   return HINDI_0_99[i] ?? d
 }
@@ -197,8 +201,8 @@ function cleanTextForSpeech(text: string, lang: string = 'hi'): string {
       .replace(/\bDelivery\b/gi, 'டெலிவரி')
   }
 
-  const rupeeUnit = lang === 'hi' ? 'रुपये' : lang === 'ta' ? 'ரூபாய்' : 'rupees'
-  const minuteUnit = lang === 'hi' ? 'मिनट' : lang === 'ta' ? 'நிமிடம்' : 'minutes'
+  const rupeeUnit = (lang === 'hi' || lang === 'mr') ? 'रुपये' : lang === 'ta' ? 'ரூபாய்' : 'rupees'
+  const minuteUnit = lang === 'mr' ? 'मिनिटे' : lang === 'hi' ? 'मिनट' : lang === 'ta' ? 'நிமிடம்' : 'minutes'
 
   return out
     .replace(/\b[A-Z]{2}\d{1,2}\s+[A-Z]{1,3}\s+\d{3,4}\b/g, m => spaceAlnumChars(m))
@@ -214,7 +218,7 @@ function cleanTextForSpeech(text: string, lang: string = 'hi'): string {
 }
 
 function langBadge(lang: string) {
-  const label: Record<string, string> = { hi: 'HI', hinglish: 'Hinglish', ta: 'TA' }
+  const label: Record<string, string> = { hi: 'HI', hinglish: 'Hinglish', ta: 'TA', mr: 'MR' }
   return <span style={style.badge('#475569', C.text)}>{label[lang] || lang.toUpperCase()}</span>
 }
 
@@ -1159,7 +1163,7 @@ export default function App() {
       <div style={style.header}>
         <span style={{ fontSize: 17, fontWeight: 700, letterSpacing: '-0.02em', color: C.text }}>BolAI</span>
         <span style={{ color: C.muted, fontSize: 12 }}>
-          Native-Language Voice Agent · Hindi · Hinglish · Tamil
+          Native-Language Voice Agent · Hindi · Hinglish · Tamil · Marathi
         </span>
         <span
           style={{ ...style.tag(C.muted), fontWeight: 500, fontSize: 10 }}
@@ -1503,13 +1507,14 @@ export default function App() {
                   {session.booking_committed && <div><span style={style.tag(C.green)}>✓ Booked</span></div>}
                   {session.food_ordered && <div><span style={style.tag(C.green)}>✓ Ordered</span></div>}
                   {session.paperwork_done && <div><span style={style.tag(C.green)}>✓ Draft Saved</span></div>}
+                  {session.pack_committed && <div><span style={style.tag(C.green)}>✓ Confirmed</span></div>}
                   {session.silence_timeout_count > 0 && <div><span className="bolai-tabular" style={style.tag(C.amber)}>Silence ×{session.silence_timeout_count}</span></div>}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: C.muted }}>
                   {(() => {
                     const step = session.sub_step
-                    const done = session.booking_committed || session.food_ordered || session.paperwork_done || session.state === 'completed'
-                    const atConsent = step === 'confirm_booking' || step === 'confirm_order' || step === 'confirm_address' || step.startsWith('confirm_field_')
+                    const done = session.booking_committed || session.food_ordered || session.paperwork_done || session.pack_committed || session.state === 'completed'
+                    const atConsent = step === 'confirm_booking' || step === 'confirm_order' || step === 'confirm_address' || step === 'confirm_pack' || step.startsWith('confirm_field_')
                     const inFlow = Boolean(session.active_flow)
                     const stageIdx = done ? 4 : atConsent ? 3 : inFlow ? 1 : 0
                     const stages = ['1. Greet', '2. Extract Slots', '3. Verified Read-Back', '4. Explicit Consent', '5. Receipt Issued']
@@ -1532,7 +1537,7 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial" — or try speaking Hindi, Hinglish, or Tamil directly.</div>
+              <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial" — or try speaking Hindi, Hinglish, Tamil, or Marathi directly.</div>
             )}
           </div>
 

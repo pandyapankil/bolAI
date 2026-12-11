@@ -54,6 +54,11 @@ TWILIO_ACCOUNT_SID: str = _env("TWILIO_ACCOUNT_SID")
 TWILIO_AUTH_TOKEN: str = _env("TWILIO_AUTH_TOKEN")
 TWILIO_PHONE_NUMBER: str = _env("TWILIO_PHONE_NUMBER")
 
+# Optional Round 3 pluggable provider & webhook keys (never required for zero-key boot)
+SARVAM_API_KEY: str = _env("SARVAM_API_KEY")
+BHASHINI_API_KEY: str = _env("BHASHINI_API_KEY")
+FULFILLMENT_WEBHOOK_URL: str = _env("FULFILLMENT_WEBHOOK_URL")
+
 # Safety & deployment isolation flags
 ENABLE_REAL_SMS: bool = _env("ENABLE_REAL_SMS", "false").lower() == "true"
 TWILIO_VALIDATE_SIGNATURE: bool = _env("TWILIO_VALIDATE_SIGNATURE", "false").lower() == "true"

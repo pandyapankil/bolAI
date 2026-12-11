@@ -1,0 +1,99 @@
+{
+  "pack_id": "insurance_renewal",
+  "domain": "bfsi",
+  "version": "1.0",
+  "title": {
+    "hi": "बीमा पॉलिसी नवीनीकरण",
+    "hinglish": "Insurance Policy Renewal",
+    "ta": "காப்பீடு பாலிசி புதுப்பிப்பு",
+    "mr": "विमा पॉलिसी नूतनीकरण"
+  },
+  "intent_keywords": [
+    "insurance", "policy", "bima", "beema", "pmjjby", "pmsby", "nominee",
+    "बीमा", "पॉलिसी",
+    "காப்பீடு", "பாலிசி",
+    "विमा"
+  ],
+  "intent_phrases": [
+    "renew policy", "policy renew", "insurance renew", "bima renew",
+    "पॉलिसी रिन्यू", "बीमा नवीनीकरण", "विमा नूतनीकरण", "பாலிசி புதுப்பிக்க"
+  ],
+  "reference_code": "POL-2026-4418",
+  "helpline": "1800112233",
+  "steps": [
+    {
+      "slot": "plan",
+      "prompt": {
+        "hi": "Kaunsi policy renew karni hai?",
+        "hinglish": "Kaunsi policy renew karein?",
+        "ta": "எந்த பாலிசியை புதுப்பிக்க வேண்டும்?",
+        "mr": "कोणती पॉलिसी नूतनीकरण करायची आहे?"
+      },
+      "options": [
+        {
+          "value": "PMJJBY Life",
+          "amount": 436,
+          "labels": {
+            "hi": "PMJJBY Life — ₹436",
+            "hinglish": "PMJJBY Life — ₹436",
+            "ta": "PMJJBY ஆயுள் — ₹436",
+            "mr": "PMJJBY जीवन विमा — ₹436"
+          },
+          "aliases": ["pmjjby", "life", "jeevan", "436", "जीवन", "ஆயுள்", "पहला", "pehla"]
+        },
+        {
+          "value": "Health Shield",
+          "amount": 850,
+          "labels": {
+            "hi": "Health Shield — ₹850",
+            "hinglish": "Health Shield — ₹850",
+            "ta": "மருத்துவ காப்பீடு — ₹850",
+            "mr": "आरोग्य विमा — ₹850"
+          },
+          "aliases": ["health", "shield", "swasthya", "arogya", "850", "स्वास्थ्य", "आरोग्य", "மருத்துவ"]
+        }
+      ]
+    },
+    {
+      "slot": "nominee_relation",
+      "prompt": {
+        "hi": "Nominee ka rishta confirm karein?",
+        "hinglish": "Nominee kaun rahega?",
+        "ta": "நாமினி உறவு யார்?",
+        "mr": "नॉमिनी कोण आहे ते निवडा?"
+      },
+      "options": [
+        {
+          "value": "Spouse",
+          "labels": {
+            "hi": "Spouse (Patni/Pati)",
+            "hinglish": "Spouse",
+            "ta": "துணைவர் (Spouse)",
+            "mr": "जोडीदार (Spouse)"
+          },
+          "aliases": ["spouse", "wife", "husband", "patni", "pati", "पत्नी", "पति", "துணைவர்", "जोडीदार", "बायको", "नवरा"]
+        },
+        {
+          "value": "Son",
+          "labels": {
+            "hi": "Beta (Son)",
+            "hinglish": "Son",
+            "ta": "மகன் (Son)",
+            "mr": "मुलगा (Son)"
+          },
+          "aliases": ["son", "beta", "बेटा", "मगன", "மகன்", "मुलगा"]
+        },
+        {
+          "value": "Daughter",
+          "labels": {
+            "hi": "Beti (Daughter)",
+            "hinglish": "Daughter",
+            "ta": "மகள் (Daughter)",
+            "mr": "मुलगी (Daughter)"
+          },
+          "aliases": ["daughter", "beti", "बेटी", "மகள்", "मुलगी"]
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,10 @@ export interface StatusResponse {
   enable_real_sms?: boolean
   mode: string
   banner_text: string
+  languages_supported?: string[]
+  speech_providers?: any[]
+  packs?: any[]
+  fulfillment_mode?: string
   callers: Array<{ name: string; phone: string; language: string }>
 }
 
@@ -32,6 +36,9 @@ export interface SessionState {
   food_ordered?: boolean
   paper_field_index: number
   paperwork_done?: boolean
+  active_pack_id?: string | null
+  pack_slots?: Record<string, any>
+  pack_committed?: boolean
   silence_timeout_count: number
 }
 

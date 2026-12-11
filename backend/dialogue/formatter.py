@@ -5,7 +5,7 @@ SpeechFormatter: converts raw data into spoken-word representations per SPEC §2
   - Plate numbers & references: character-by-character ("H R 2 6, T K, 4 3 7 1")
 SentenceValidator: asserts each sentence is ≤15 spoken words.
 TTS Speech Normalizer: converts all digits, currency, and ETA into consistent
-spoken words for the active language (Hindi Devanagari / Tamil / English for Hinglish).
+spoken words for the active language (Hindi Devanagari / Tamil / Marathi / English for Hinglish).
 """
 from __future__ import annotations
 import re
@@ -59,6 +59,16 @@ _HINDI_0_99 = [
     "अस्सी", "इक्यासी", "बयासी", "तिरासी", "चौरासी", "पचासी", "छियासी", "सत्तासी", "अट्ठासी", "नवासी",
     "नब्बे", "इक्यानवे", "बानवे", "तिरानवे", "चौरानवे", "पचानवे", "छियानवे", "सत्तानवे", "अट्ठानवे", "निन्यानवे",
 ]
+
+_MARATHI_DIGITS = [
+    "शून्य", "एक", "दोन", "तीन", "चार", "पाच", "सहा", "सात", "आठ", "नऊ",
+]
+_MARATHI_TENS = ["", "दहा", "वीस", "तीस", "चाळीस", "पन्नास", "साठ", "सत्तर", "ऐंशी", "नव्वद"]
+_MARATHI_SPECIAL = {
+    10: "दहा", 11: "अकरा", 12: "बारा", 13: "तेरा", 14: "चौदा", 15: "पंधरा",
+    16: "सोळा", 17: "सतरा", 18: "अठरा", 19: "एकोणीस", 20: "वीस", 30: "तीस",
+    40: "चाळीस", 50: "पन्नास", 60: "साठ", 70: "सत्तर", 80: "ऐंशी", 90: "नव्वद",
+}
 
 _TAMIL_DIGITS = [
     "பூஜ்ஜியம்", "ஒன்று", "இரண்டு", "மூன்று", "நான்கு",
@@ -125,6 +135,27 @@ def number_to_hindi_words(n: int) -> str:
     return " ".join(_HINDI_0_99[int(ch)] for ch in str(n))
 
 
+def number_to_marathi_words(n: int) -> str:
+    if n < 0:
+        return "मायनस " + number_to_marathi_words(-n)
+    if n < 10:
+        return _MARATHI_DIGITS[n]
+    if n in _MARATHI_SPECIAL:
+        return _MARATHI_SPECIAL[n]
+    if n < 100:
+        t, rem = divmod(n, 10)
+        return f"{_MARATHI_TENS[t]} {_MARATHI_DIGITS[rem]}"
+    if n < 1000:
+        h, rem = divmod(n, 100)
+        head = "शंभर" if h == 1 and rem == 0 else ("एकशे" if h == 1 else f"{_MARATHI_DIGITS[h]}शे")
+        return head if rem == 0 else f"{head} {number_to_marathi_words(rem)}"
+    if n < 100000:
+        th, rem = divmod(n, 1000)
+        head = f"{number_to_marathi_words(th)} हजार"
+        return head if rem == 0 else f"{head} {number_to_marathi_words(rem)}"
+    return " ".join(_MARATHI_DIGITS[int(ch)] for ch in str(n))
+
+
 def number_to_tamil_words(n: int) -> str:
     if n < 0:
         return "மைனஸ் " + number_to_tamil_words(-n)
@@ -164,6 +195,8 @@ def number_to_english_words(n: int) -> str:
 def number_to_words(n: int, lang: str = "hi") -> str:
     if lang == "ta":
         return number_to_tamil_words(n)
+    if lang == "mr":
+        return number_to_marathi_words(n)
     if lang == "hinglish":
         return number_to_english_words(n)
     return number_to_hindi_words(n)
@@ -173,6 +206,8 @@ def digit_to_word(d: str, lang: str = "hi") -> str:
     idx = int(d)
     if lang == "ta":
         return _TAMIL_DIGITS[idx]
+    if lang == "mr":
+        return _MARATHI_DIGITS[idx]
     if lang == "hinglish":
         return _ENGLISH_0_19[idx]
     return _HINDI_0_99[idx]
@@ -196,6 +231,13 @@ _TAMIL_SPOKEN_LEXICON: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bDelivery\b", re.IGNORECASE), "டெலிவரி"),
 ]
 
+_MARATHI_SPOKEN_LEXICON: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bAuto\b", re.IGNORECASE), "रिक्षा"),
+    (re.compile(r"\bCar\b", re.IGNORECASE), "गाडी"),
+    (re.compile(r"\bDriver\b", re.IGNORECASE), "ड्रायव्हर"),
+    (re.compile(r"\bDelivery\b", re.IGNORECASE), "डिलिव्हरी"),
+]
+
 _PLATE_RE = re.compile(r"\b[A-Z]{2}\d{1,2}\s+[A-Z]{1,3}\s+\d{3,4}\b")
 _REF_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+\b")
 
@@ -211,12 +253,15 @@ def format_tts_text(text: str, lang: str = "hi") -> str:
     if lang == "ta":
         for pattern, repl in _TAMIL_SPOKEN_LEXICON:
             out = pattern.sub(repl, out)
+    elif lang == "mr":
+        for pattern, repl in _MARATHI_SPOKEN_LEXICON:
+            out = pattern.sub(repl, out)
 
     out = _PLATE_RE.sub(lambda m: chars_spaced(m.group(0)), out)
     out = _REF_RE.sub(lambda m: chars_spaced(m.group(0)), out)
 
-    rupee_unit = "रुपये" if lang == "hi" else "ரூபாய்" if lang == "ta" else "rupees"
-    minute_unit = "मिनट" if lang == "hi" else "நிமிடம்" if lang == "ta" else "minutes"
+    rupee_unit = "रुपये" if lang in ("hi", "mr") else "ரூபாய்" if lang == "ta" else "rupees"
+    minute_unit = "मिनिटे" if lang == "mr" else "मिनट" if lang == "hi" else "நிமிடம்" if lang == "ta" else "minutes"
 
     out = re.sub(
         r"₹\s*(\d+)",

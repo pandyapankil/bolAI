@@ -21,6 +21,9 @@ from . import config
 from . import db
 from . import session_manager as sm
 from .dialogue.fixtures_loader import all_callers, normalize_phone
+from .dialogue.pack_runner import list_packs_summary
+from .runtime.fulfillment import get_fulfillment_adapter
+from .voice.providers import list_speech_providers
 from .voice.twilio_handler import router as twilio_router, send_twilio_sms
 from .voice.gemini_live import transcribe_audio_detailed, synthesize_speech_with_gemini, synthesize_speech_with_fallback
 
@@ -137,11 +140,20 @@ def api_status():
         "enable_real_sms": config.ENABLE_REAL_SMS,
         "mode": st["mode"],
         "banner_text": st["banner_text"],
+        "languages_supported": ["hi", "hinglish", "ta", "mr"],
+        "speech_providers": list_speech_providers(),
+        "packs": list_packs_summary(),
+        "fulfillment_mode": get_fulfillment_adapter().mode,
         "callers": [
             {"name": c.name, "phone": c.phone, "language": c.lang_code}
             for c in all_callers()
         ],
     }
+
+
+@app.get("/api/packs")
+def api_packs():
+    return {"packs": list_packs_summary()}
 
 
 @app.get("/api/dashboard")

@@ -263,6 +263,10 @@ def save_dropped_session(session, ttl_seconds: float = 1800.0) -> None:
         "food_ordered": session.food_ordered,
         "paper_field_index": session.paper_field_index,
         "paperwork_done": session.paperwork_done,
+        "active_pack_id": getattr(session, "active_pack_id", None),
+        "pack_step_index": getattr(session, "pack_step_index", 0),
+        "pack_slots": getattr(session, "pack_slots", {}) or {},
+        "pack_committed": getattr(session, "pack_committed", False),
     })
     with get_conn() as conn:
         conn.execute(
