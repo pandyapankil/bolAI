@@ -487,3 +487,195 @@ def test_api_status_and_packs_endpoints(monkeypatch):
     assert pk_code == 200
     pack_ids = {p["pack_id"] for p in pk["packs"]}
     assert pack_ids == {"insurance_renewal", "clinic_appointment"}
+
+
+# ---------------------------------------------------------------------------
+# 6. Release Flow, Voice Recovery (Repeat/Help/Coverage/NoneOfThese),
+#    and 3-State Cancellation Guards
+# ---------------------------------------------------------------------------
+
+def test_release_journey_mandir_airport_none_station_auto_repeat_haan():
+    db.init_db()
+    db.reset_demo_data()
+
+    start_code, _, started = _json_req("POST", "/api/sim/start", {"phone": "+919810000003"})
+    assert start_code == 200
+    sid = started["session_id"]
+
+    # 1. Start ride
+    _, _, r1 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "Auto book karna hai", "confidence": 0.98})
+    assert r1["session"]["active_flow"] == "ride_flow"
+    assert r1["receipt"] is None
+
+    # 2. Pickup = Mandir
+    _, _, r2 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "Mandir", "confidence": 0.98})
+    assert r2["session"]["pickup"] == "Sai Baba Mandir"
+    assert r2["session"]["sub_step"] == "ask_destination"
+
+    # 3. Unknown place "Airport" -> offers numbered local choices (excluding pickup), 0 receipts
+    _, _, r3 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "Airport", "confidence": 0.98})
+    assert r3["session"]["pickup"] == "Sai Baba Mandir"
+    assert r3["session"]["destination"] is None
+    assert "1." in r3["reply"]
+    assert "Sai Baba Mandir" not in r3["reply"]
+    assert len(db.get_receipts()) == 0
+
+    # 4. "none of these" rejects offered places cleanly, preserves pickup, 0 receipts
+    _, _, r4 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "none of these", "confidence": 0.98})
+    assert r4["session"]["pickup"] == "Sai Baba Mandir"
+    assert r4["session"]["destination"] is None
+    assert r4["session"]["sub_step"] == "ask_destination"
+    assert r4["guardrail"] and r4["guardrail"]["kind"] == "out_of_area_guard"
+    assert "demo list" in r4["reply"].lower() or "book nahi hui" in r4["reply"].lower()
+    assert len(db.get_receipts()) == 0
+
+    # 5. Valid destination "Railway Station" -> quotes Auto & Car
+    _, _, r5 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "Railway Station", "confidence": 0.98})
+    assert r5["session"]["pickup"] == "Sai Baba Mandir"
+    assert r5["session"]["destination"] == "Railway Station"
+    assert "Auto" in r5["reply"] and "80" in r5["reply"]
+
+    # 6. Select "Auto" -> reaches confirmation read-back, still 0 receipts
+    _, _, r6 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "Auto", "confidence": 0.98})
+    assert r6["session"]["sub_step"] == "confirm_booking"
+    assert "Book karun" in r6["reply"]
+    assert len(db.get_receipts()) == 0
+
+    # 7. "repeat" replays exact read-back without committing
+    _, _, r7 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "repeat", "confidence": 0.98})
+    assert r7["reply"] == r6["reply"]
+    assert r7["guardrail"] and r7["guardrail"]["kind"] == "repeat_readonly"
+    assert r7["session"]["sub_step"] == "confirm_booking"
+    assert r7["session"]["booking_committed"] is False
+    assert r7["receipt"] is None
+    assert len(db.get_receipts()) == 0
+
+    # 8. Final explicit "haan" creates exactly 1 correct receipt
+    _, _, r8 = _json_req("POST", "/api/sim/turn", {"session_id": sid, "text": "haan", "confidence": 0.98})
+    assert r8["session"]["booking_committed"] is True
+    assert r8["receipt"] is not None
+    assert r8["receipt"]["type"] == "ride"
+    assert r8["receipt"]["payload"]["pickup"] == "Sai Baba Mandir"
+    assert r8["receipt"]["payload"]["destination"] == "Railway Station"
+    assert len(db.get_receipts()) == 1
+
+
+def test_cancel_three_states_and_zero_receipt_http_call():
+    db.init_db()
+    db.reset_demo_data()
+
+    # State 1 (Greeting / no draft): never starts a ride, creates 0 receipts
+    _, _, st1 = _json_req("POST", "/api/sim/start", {"phone": "+919810000003"})
+    sid1 = st1["session_id"]
+    _, _, c1 = _json_req("POST", "/api/sim/turn", {"session_id": sid1, "text": "I want to cancel my ride.", "confidence": 0.98})
+    assert c1["session"]["active_flow"] is None
+    assert c1["session"]["state"] == DialogueState.GREETING.value
+    assert c1["guardrail"] and c1["guardrail"]["kind"] == "cancel_no_active"
+    assert len(db.get_receipts()) == 0
+
+    # State 2 (Unconfirmed draft): abandons draft cleanly with 0 receipts
+    _json_req("POST", "/api/sim/turn", {"session_id": sid1, "text": "Auto book karna hai", "confidence": 0.98})
+    _json_req("POST", "/api/sim/turn", {"session_id": sid1, "text": "Mandir", "confidence": 0.98})
+    _, _, c2 = _json_req("POST", "/api/sim/turn", {"session_id": sid1, "text": "I want to cancel my ride.", "confidence": 0.98})
+    assert c2["session"]["active_flow"] is None
+    assert c2["session"]["pickup"] is None
+    assert c2["session"]["state"] == DialogueState.GREETING.value
+    assert c2["guardrail"] and c2["guardrail"]["kind"] == "consent_blocked"
+    assert len(db.get_receipts()) == 0
+
+    # State 3a (Completed booking inside engine): refuses fake external cancellation, creates 0 extra receipts
+    engine = DialogueEngine()
+    s_done = engine.start_call("+919810000003").session
+    r_done = None
+    for t in ("Mandir se Railway Station auto book karo", "haan"):
+        r_done = engine.process_turn(s_done, t, confidence=0.98)
+    assert r_done is not None and r_done.receipt is not None
+    assert s_done.state == DialogueState.COMPLETED
+    r_cancel_done = engine.process_turn(s_done, "I want to cancel my ride.", confidence=0.98)
+    assert s_done.state == DialogueState.COMPLETED
+    assert r_cancel_done.receipt is None
+    assert r_cancel_done.guardrail and r_cancel_done.guardrail["kind"] == "cancel_blocked"
+    assert "yahan" in r_cancel_done.reply.lower() or "external cancel" in r_cancel_done.reply.lower()
+
+    # State 3b (HTTP session after booking & redial): persists 1 completed receipt, redial cancel does not start new ride
+    _, _, st2 = _json_req("POST", "/api/sim/start", {"phone": "+919810000003"})
+    sid2 = st2["session_id"]
+    _json_req("POST", "/api/sim/turn", {"session_id": sid2, "text": "Mandir se Railway Station auto book karo", "confidence": 0.98})
+    _, _, booked = _json_req("POST", "/api/sim/turn", {"session_id": sid2, "text": "haan", "confidence": 0.98})
+    assert booked["receipt"] is not None
+    assert len(db.get_receipts()) == 1
+
+    _, _, st3 = _json_req("POST", "/api/sim/start", {"phone": "+919810000003"})
+    _, _, c3 = _json_req("POST", "/api/sim/turn", {"session_id": st3["session_id"], "text": "I want to cancel my ride.", "confidence": 0.98})
+    assert c3["session"]["active_flow"] is None
+    assert c3["receipt"] is None
+    assert len(db.get_receipts()) == 1
+
+
+def test_help_coverage_repeat_numbered_choices_and_unknown_pickup():
+    db.init_db()
+    db.reset_demo_data()
+    engine = DialogueEngine()
+
+    # "What can you do?" and "Which places do you cover?" give informative answers, NOT helpline
+    s = engine.start_call("+919810000003").session
+    r_help = engine.process_turn(s, "What can you do?", confidence=0.98)
+    assert "1 8 0 0" not in r_help.reply
+    assert "ride" in r_help.reply.lower() and "food" in r_help.reply.lower()
+    assert s.active_flow is None and s.state == DialogueState.GREETING
+
+    r_cov = engine.process_turn(s, "Which places do you cover?", confidence=0.98)
+    assert "1 8 0 0" not in r_cov.reply
+    assert "indirapuram" in r_cov.reply.lower()
+    assert s.active_flow is None
+
+    # Unsupported task still uses helpline, while "Book me a cab to the station" still enters ride_flow
+    r_unsup = engine.process_turn(s, "Book a flight to London", confidence=0.98)
+    assert "1 8 0 0 0 0 0 0 0 0" in r_unsup.reply
+    s_cab = engine.start_call("+919810000003").session
+    r_cab = engine.process_turn(s_cab, "Book me a cab to the station", confidence=0.98)
+    assert s_cab.active_flow == "ride_flow"
+    assert s_cab.destination == "Railway Station"
+    assert s_cab.sub_step == "ask_pickup" and ("landmark" in r_cab.reply.lower() or "pickup" in r_cab.reply.lower())
+
+    # "I need an auto from HSR Layout" keeps ride intent + offers numbered choices + preserves them on repeat
+    s2 = engine.start_call("+919810000003").session
+    r_hsr = engine.process_turn(s2, "I need an auto from HSR Layout.", confidence=0.98)
+    assert s2.active_flow == "ride_flow"
+    assert s2.pickup is None
+    assert "1." in r_hsr.reply
+
+    r_rep = engine.process_turn(s2, "Please repeat that more slowly.", confidence=0.98)
+    assert r_rep.reply == r_hsr.reply
+    assert len(s2.pending_choices) >= 2
+
+    # "none of these" clears offered choices cleanly and lets caller name local landmark
+    r_none = engine.process_turn(s2, "none of these", confidence=0.98)
+    assert s2.pending_choices == []
+    assert "demo list" in r_none.reply.lower() or "book nahi hui" in r_none.reply.lower()
+
+    engine.process_turn(s2, "Mandir", confidence=0.98)
+    engine.process_turn(s2, "Railway Station", confidence=0.98)
+    r_rb = engine.process_turn(s2, "Auto", confidence=0.98)
+    assert s2.sub_step == "confirm_booking"
+
+    # "yes, repeat that" must NOT trigger consent!
+    r_yes_rep = engine.process_turn(s2, "yes, repeat that", confidence=0.98)
+    assert r_yes_rep.reply == r_rb.reply
+    assert s2.booking_committed is False
+    assert r_yes_rep.receipt is None
+    assert len(db.get_receipts()) == 0
+
+
+def test_new_recovery_templates_within_15_words():
+    for lang in ("hi", "hinglish", "ta", "mr"):
+        for txt in (
+            T.cancel_no_active(lang),
+            T.cancel_draft_abandoned(lang),
+            T.cancel_already_confirmed(lang),
+            T.capabilities_reply(lang),
+            T.coverage_reply(lang),
+            T.ride_unknown_place_choices(["Sai Baba Mandir", "Sharma ji ki Dukaan", "Rajiv Chowk Metro"], lang),
+            T.ride_none_of_these_rejected(lang),
+        ):
+            assert assert_sentences_ok(txt), f"[{lang}] Exceeded 15 words: {validate_sentences(txt)}"

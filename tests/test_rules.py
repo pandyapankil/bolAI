@@ -807,3 +807,27 @@ def test_vague_home_pickup_with_destination_keeps_destination_and_asks_landmark_
     assert s.pickup == "Rajiv Chowk Metro"
     assert s.destination == "Sai Baba Mandir"
     assert "Auto" in r2.reply
+
+
+def test_noisy_destination_menu_excludes_pickup_and_digit_matches_spoken_option():
+    e = DialogueEngine()
+    s = e.start_call('+919810000003').session
+    for text in ('Ride chahiye', 'Mandir'):
+        e.process_turn(s, text, confidence=1)
+    e.process_turn(s, 'Masjid', confidence=0.5, is_obscured=True)
+    options = e.process_turn(s, 'Airport', confidence=0.6)
+    expected = s.pending_choices[0].name
+    assert s.pickup not in options.reply and expected in options.reply
+    e.process_turn(s, '1', confidence=1)
+    assert s.destination == expected and s.pickup != s.destination
+
+
+def test_same_ride_endpoints_require_new_destination_before_approval():
+    e = DialogueEngine()
+    for turns in [('Ride chahiye', 'Mandir', 'Mandir'), ('Mandir se Mandir auto book karo',)]:
+        s = e.start_call('+919810000003').session
+        for text in turns:
+            result = e.process_turn(s, text, confidence=1)
+        assert s.pickup == 'Sai Baba Mandir' and s.destination is None
+        assert s.sub_step == 'ask_destination' and result.receipt is None
+        assert e.process_turn(s, 'Haan', confidence=1).receipt is None

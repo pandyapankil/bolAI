@@ -12,7 +12,7 @@ from .models import DialogueSession, DialogueState
 from .fixtures_loader import (
     LANDMARKS, RIDES, RESTAURANTS, DRIVER, PAPERWORK, PAPERWORK_FIELDS,
     PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL, PAPERWORK_LABELS_MARATHI,
-    resolve_landmark, ambiguous_landmarks, is_vague_pickup, has_external_place,
+    resolve_landmark, ambiguous_landmarks, is_vague_pickup, has_external_place, has_unknown_place_tokens,
     inspect_landmark_candidate, is_home_pickup, is_local_confirmation, is_external_confirmation,
     resolve_restaurant, resolve_ride,
     find_caller_by_phone, find_caller_by_name, normalize_phone,
@@ -77,8 +77,11 @@ class DialogueEngine:
         callback_record: Optional[dict] = None,
         call_ended: bool = False,
         guardrail: Optional[dict] = None,
+        remember_reply: bool = True,
     ) -> TurnResult:
         clamped = clamp_spoken_sentences(reply, max_words=15)
+        if remember_reply:
+            session.last_reply = clamped
         return TurnResult(
             reply=clamped,
             session=session,
@@ -138,6 +141,20 @@ class DialogueEngine:
         if is_language_switch_only(text) and session.state != DialogueState.COMPLETED:
             return self._reply_turn(self._reprompt_current_step(session), session)
 
+        # Read-only prompt replay (never alters state, slots, cart, or booking consent)
+        if not is_obscured and nlu.is_repeat_request(text):
+            replay = session.last_reply or self._reprompt_current_step(session)
+            return self._reply_turn(
+                replay,
+                session,
+                remember_reply=False,
+                guardrail={
+                    "kind": "repeat_readonly",
+                    "label": "Read-Only Repeat",
+                    "detail": "Replayed exact last prompt without changing state or booking",
+                },
+            )
+
         # Pending mid-flow task-switch cancellation confirmation
         if session.pending_cancel_confirm and session.active_flow:
             if low_conf:
@@ -153,12 +170,73 @@ class DialogueEngine:
             session.pending_cancel_confirm = False
             next_intent = session.pending_next_intent
             session.pending_next_intent = None
-            if nlu.is_affirmative(text):
+            if nlu.is_affirmative(text) or nlu.is_cancel_request(text):
                 self._reset_active_flow(session)
-                if next_intent:
+                if next_intent and not nlu.is_cancel_request(text):
                     return self._start_intent(session, next_intent, "")
-                return self._reply_turn(T.ask_service(lang), session)
+                return self._reply_turn(T.cancel_draft_abandoned(lang), session)
             return self._reply_turn(self._reprompt_current_step(session), session)
+
+        # Explicit cancellation across no-draft / unconfirmed-draft / already-confirmed states
+        if not low_conf and nlu.is_cancel_request(text):
+            if session.state == DialogueState.COMPLETED or session.is_task_finished():
+                return self._reply_turn(
+                    T.cancel_already_confirmed(lang),
+                    session,
+                    guardrail={
+                        "kind": "cancel_blocked",
+                        "label": "Completed Booking Guard",
+                        "detail": "Already confirmed — no external cancellation claimed",
+                    },
+                )
+            if session.state in (
+                DialogueState.RIDE_FLOW,
+                DialogueState.FOOD_FLOW,
+                DialogueState.PAPERWORK_FLOW,
+                DialogueState.PACK_FLOW,
+                DialogueState.RESUME_AFTER_DROP,
+            ):
+                self._reset_active_flow(session)
+                return self._reply_turn(
+                    T.cancel_draft_abandoned(lang),
+                    session,
+                    guardrail={
+                        "kind": "consent_blocked",
+                        "label": "Draft Cancelled Safely",
+                        "detail": "Unconfirmed draft abandoned — 0 records committed",
+                    },
+                )
+            return self._reply_turn(
+                T.cancel_no_active(lang),
+                session,
+                guardrail={
+                    "kind": "cancel_no_active",
+                    "label": "No Active Draft",
+                    "detail": "No active booking to cancel — 0 rides started",
+                },
+            )
+
+        # Read-only coverage & capabilities explanations
+        if not low_conf and nlu.is_coverage_request(text):
+            return self._reply_turn(
+                T.coverage_reply(lang),
+                session,
+                guardrail={
+                    "kind": "coverage_info",
+                    "label": "Demo Coverage Info",
+                    "detail": "Explained Indirapuram landmarks without mutating state",
+                },
+            )
+        if not low_conf and nlu.is_help_request(text):
+            return self._reply_turn(
+                T.capabilities_reply(lang),
+                session,
+                guardrail={
+                    "kind": "capabilities_info",
+                    "label": "Capabilities Info",
+                    "detail": "Explained supported services without mutating state",
+                },
+            )
 
         # Mid-flow task-switch guard (SPEC §2: "Finish one task before starting another")
         if not low_conf and session.active_flow and session.state in (
@@ -722,6 +800,8 @@ class DialogueEngine:
                         session,
                     )
 
+                if session.pickup and session.destination:
+                    return self._ride_read_back(session) if session.ride_type else self._ride_offer_vehicles(session)
                 if session.destination and not session.pickup:
                     session.sub_step = "ask_pickup"
                     return self._reply_turn(T.ride_ask_pickup_landmark(lang), session)
@@ -773,6 +853,19 @@ class DialogueEngine:
                 session.pickup = lm.name
                 session.sub_step = "ask_destination"
                 return self._reply_turn(T.ride_ask_destination(lang), session)
+            if text and has_unknown_place_tokens(text):
+                choices = LANDMARKS[:2]
+                session.pending_choices = choices
+                session.pending_slot = "pickup_choice"
+                return self._reply_turn(
+                    T.ride_unknown_place_choices([c.name for c in choices], lang),
+                    session,
+                    guardrail={
+                        "kind": "out_of_area_guard",
+                        "label": "Unmatched Location Guard",
+                        "detail": "Preserved ride flow and offered demo landmarks instead of guessing",
+                    },
+                )
             return self._reply_turn(T.ride_ask_pickup(lang), session)
 
         if intent == "food":
@@ -937,6 +1030,21 @@ class DialogueEngine:
                 session.sub_step = "ask_destination"
                 return self._reply_turn(T.ride_ask_destination(lang), session)
 
+        if not low_conf and nlu.is_none_of_these(text):
+            session.pending_slot = None
+            session.pending_choices = []
+            session.obscured_pickup_count = 0
+            session.slot_retry_counts["pickup"] = 0
+            return self._reply_turn(
+                T.ride_none_of_these_rejected(lang),
+                session,
+                guardrail={
+                    "kind": "out_of_area_guard",
+                    "label": "Suggestion Rejected Safely",
+                    "detail": "Rejected offered pickup choices — 0 bookings created",
+                },
+            )
+
         if session.pending_slot == "pickup_choice" and not low_conf:
             choices = session.pending_choices or LANDMARKS[:2]
             numbered_idx = nlu.parse_numbered_choice(text, choices)
@@ -1065,20 +1173,25 @@ class DialogueEngine:
                 },
             )
 
-        session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
-        if session.slot_retry_counts["pickup"] >= 2:
-            landmark_names = [lm.name for lm in LANDMARKS[:2]]
-            reply = T.ride_offer_landmarks(landmark_names, lang)
-            session.pending_choices = LANDMARKS[:2]
-            session.pending_slot = "pickup_choice"
-        else:
-            reply = T.ride_ask_pickup_landmark(lang)
-        return self._reply_turn(reply, session)
+        choices = LANDMARKS[:2]
+        session.pending_choices = choices
+        session.pending_slot = "pickup_choice"
+        return self._reply_turn(
+            T.ride_unknown_place_choices([c.name for c in choices], lang),
+            session,
+            guardrail={
+                "kind": "out_of_area_guard",
+                "label": "Unmatched Location Guard",
+                "detail": "Offered demo landmarks without guessing unfamiliar place",
+            },
+        )
 
     def _ride_handle_destination(self, session: DialogueSession, text: str,
                                  confidence: float, is_obscured: bool = False) -> TurnResult:
         lang = session.language
         low_conf = confidence < 0.7 or is_obscured
+
+        dest_choices = [lm for lm in LANDMARKS if lm.name != session.pickup][:3]
 
         if session.pending_local_slot == "destination" and session.pending_local_landmark and not low_conf:
             cand = session.pending_local_landmark
@@ -1106,8 +1219,24 @@ class DialogueEngine:
                     return self._ride_read_back(session)
                 return self._ride_offer_vehicles(session)
 
+        if not low_conf and nlu.is_none_of_these(text):
+            session.destination = None
+            session.pending_slot = None
+            session.pending_choices = []
+            session.slot_retry_counts["destination"] = 0
+            session.sub_step = "ask_destination"
+            return self._reply_turn(
+                T.ride_none_of_these_rejected(lang),
+                session,
+                guardrail={
+                    "kind": "out_of_area_guard",
+                    "label": "Suggestion Rejected Safely",
+                    "detail": f"Pickup preserved ({session.pickup or 'none'}) — 0 receipts created",
+                },
+            )
+
         if session.pending_slot == "dest_choice" and not low_conf:
-            choices = session.pending_choices or LANDMARKS[:3]
+            choices = session.pending_choices or dest_choices
             numbered_idx = nlu.parse_numbered_choice(text, choices)
             if numbered_idx is not None:
                 lm = choices[numbered_idx]
@@ -1120,9 +1249,9 @@ class DialogueEngine:
         if low_conf:
             session.slot_retry_counts["destination"] = session.slot_retry_counts.get("destination", 0) + 1
             if session.slot_retry_counts["destination"] >= 2:
-                names = [lm.name for lm in LANDMARKS[:3]]
+                names = [lm.name for lm in dest_choices]
                 reply = T.confidence_retry_choices(names, lang)
-                session.pending_choices = LANDMARKS[:3]
+                session.pending_choices = dest_choices
                 session.pending_slot = "dest_choice"
             else:
                 reply = T.confidence_retry_narrow("destination", lang)
@@ -1141,7 +1270,7 @@ class DialogueEngine:
                 tr.guardrail = {"kind": "slot_corrected", "label": "Single-Slot Correction", "detail": f"Pickup kept ({session.pickup}), Drop → {session.destination}"}
                 return tr
 
-        matches = ambiguous_landmarks(text)
+        matches = [lm for lm in ambiguous_landmarks(text) if lm.name != session.pickup]
         if len(matches) > 1 and all(m.match_score(text) < 1.0 for m in matches):
             names = [m.name for m in matches[:2]]
             reply = T.ride_ambiguous_destination(names, lang)
@@ -1178,17 +1307,32 @@ class DialogueEngine:
                 },
             )
 
-        session.slot_retry_counts["destination"] = session.slot_retry_counts.get("destination", 0) + 1
-        if session.slot_retry_counts["destination"] >= 2:
-            names = [lm.name for lm in LANDMARKS[:3]]
-            reply = T.confidence_retry_choices(names, lang)
-            session.pending_choices = LANDMARKS[:3]
-            session.pending_slot = "dest_choice"
-        else:
-            reply = T.confidence_retry_narrow("destination", lang)
-        return self._reply_turn(reply, session)
+        session.pending_choices = dest_choices
+        session.pending_slot = "dest_choice"
+        return self._reply_turn(
+            T.ride_unknown_place_choices([lm.name for lm in dest_choices], lang),
+            session,
+            guardrail={
+                "kind": "out_of_area_guard",
+                "label": "Unmatched Location Guard",
+                "detail": f"Pickup preserved ({session.pickup or 'none'}) — offered demo landmarks",
+            },
+        )
+
+    def _check_ride_endpoints(self, session: DialogueSession) -> Optional[TurnResult]:
+        if not session.pickup or session.pickup != session.destination:
+            return None
+        session.destination = None
+        session.pending_slot = None
+        session.pending_choices = []
+        session.slot_retry_counts["destination"] = 0
+        session.sub_step = "ask_destination"
+        return self._reply_turn(T.ride_same_destination(session.language), session)
 
     def _ride_offer_vehicles(self, session: DialogueSession) -> TurnResult:
+        retry = self._check_ride_endpoints(session)
+        if retry:
+            return retry
         lang = session.language
         session.sub_step = "select_vehicle"
         reply = T.ride_quote_options(RIDES, lang)
@@ -1224,6 +1368,9 @@ class DialogueEngine:
         return self._reply_turn(reply, session)
 
     def _ride_read_back(self, session: DialogueSession) -> TurnResult:
+        retry = self._check_ride_endpoints(session)
+        if retry:
+            return retry
         lang = session.language
         session.sub_step = "confirm_booking"
         ride = next(r for r in RIDES if r.type == session.ride_type)
@@ -1234,6 +1381,9 @@ class DialogueEngine:
 
     def _ride_handle_confirm(self, session: DialogueSession, text: str,
                              confidence: float, is_obscured: bool = False) -> TurnResult:
+        retry = self._check_ride_endpoints(session)
+        if retry:
+            return retry
         lang = session.language
 
         if confidence < 0.7 or is_obscured:

@@ -253,10 +253,13 @@ export default function App() {
   const [callElapsedSec, setCallElapsedSec] = useState(0)
 
   // Real browser voice states
+  const [speechRate, setSpeechRate] = useState(0.85)
   const [ttsEnabled, setTtsEnabled] = useState(true)
   const [autoSilenceEnabled, setAutoSilenceEnabled] = useState(true)
   const [cloudVoiceEnabled, setCloudVoiceEnabled] = useState(true)
-  const [cloudAsrEnabled, setCloudAsrEnabled] = useState(true)
+  const [cloudAsrEnabled, setCloudAsrEnabled] = useState(
+    () => new URLSearchParams(window.location.search).get('mic') !== 'browser'
+  )
   const [asrFallbackOffer, setAsrFallbackOffer] = useState(false)
   const [handsFreeMic, setHandsFreeMic] = useState(false)
   const [showQaTools, setShowQaTools] = useState(false)
@@ -489,6 +492,7 @@ export default function App() {
       }
       const utt = new SpeechSynthesisUtterance(spoken)
       const bcp = bcp47ForLang(lang)
+      utt.rate = speechRate
       utt.lang = bcp
       const voices = window.speechSynthesis.getVoices()
       const match = voices.find(v => v.lang.toLowerCase().startsWith(bcp.slice(0, 2).toLowerCase()))
@@ -523,6 +527,7 @@ export default function App() {
           const url = URL.createObjectURL(blob)
           audioUrlRef.current = url
           const audio = new Audio(url)
+          audio.playbackRate = speechRate
           audioRef.current = audio
           audio.onplaying = () => {
             if (myGen === speechGenRef.current) markAudible()
@@ -560,7 +565,7 @@ export default function App() {
     }
 
     playBrowserTts()
-  }, [ttsEnabled, ttsSupported, status, cloudVoiceEnabled, clearSilenceCountdown, clearAutoListenTimer, startSilenceCountdown, stopAllAudio])
+  }, [speechRate, ttsEnabled, ttsSupported, status, cloudVoiceEnabled, clearSilenceCountdown, clearAutoListenTimer, startSilenceCountdown, stopAllAudio])
 
   const activePersonaPhone = selectedPersona.isNew ? customPhone : selectedPersona.phone
   const refreshDashboard = useCallback(() => {
@@ -598,7 +603,7 @@ export default function App() {
     setMessages(m => [...m, { role, text }])
   }
 
-  const startCall = async () => {
+  const startCallWithMode = async (forceVoiceFirst?: boolean) => {
     clearSilenceCountdown()
     stopCaptureNow()
     stopAllAudio()
@@ -611,6 +616,10 @@ export default function App() {
     setCallElapsedSec(0)
     setVoiceError(null)
     setAsrFallbackOffer(false)
+    if (typeof forceVoiceFirst === 'boolean') {
+      setHandsFreeMic(forceVoiceFirst)
+      handsFreeMicRef.current = forceVoiceFirst
+    }
     const phoneToCall = selectedPersona.isNew ? customPhone : selectedPersona.phone
     const r = await api.startCall(phoneToCall)
     sessionIdRef.current = r.session_id
@@ -622,6 +631,9 @@ export default function App() {
     speakReply(r.reply, r.session.language, false)
     setTimeout(() => inputRef.current?.focus(), 100)
   }
+
+  const startCall = () => startCallWithMode(false)
+  const startVoiceCall = () => startCallWithMode(true)
 
   const endCall = useCallback((preserveGoodbyeAudio = false) => {
     clearSilenceCountdown()
@@ -758,6 +770,7 @@ export default function App() {
 
       let srSpeechEndedAt = 0
       let srSubmittedTurn = false
+      let srPermissionDenied = false
       rec.onspeechstart = () => {
         srSpeechEndedAt = 0
         clearSilenceCountdown()
@@ -806,26 +819,37 @@ export default function App() {
         setVadSpeechDetected(false)
         setInterimText('')
         if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed' || ev.error === 'network') {
+          srPermissionDenied = true
           setHandsFreeMic(false)
+          handsFreeMicRef.current = false
         }
         setVoiceError(
           ev.error === 'network'
             ? 'Browser Speech API unavailable in this browser — type below or add GEMINI_API_KEY in .env for cloud mic.'
-            : `Mic error: ${ev.error}. You can speak again or type below.`
+            : `Mic error: ${ev.error}. Switched to manual/text mode — type below.`
         )
       }
       rec.onend = () => {
         if (myCaptureGen === captureGenRef.current) {
           setIsListening(false)
           setVadSpeechDetected(false)
-          if (!srSubmittedTurn && autoSilenceEnabledRef.current && sessionIdRef.current && !isSpeakingRef.current) {
+          if (!srSubmittedTurn && !srPermissionDenied && autoSilenceEnabledRef.current && sessionIdRef.current && !isSpeakingRef.current) {
             startSilenceCountdown()
           }
         }
       }
       recognitionRef.current = rec
       setIsListening(true)
-      rec.start()
+      try {
+        rec.start()
+      } catch {
+        srPermissionDenied = true
+        setIsListening(false)
+        setHandsFreeMic(false)
+        handsFreeMicRef.current = false
+        setVoiceError('Microphone permission denied or unavailable — switched to manual/text mode.')
+        return
+      }
       if (autoOpened && autoSilenceEnabledRef.current) {
         startSilenceCountdown()
       }
@@ -834,6 +858,7 @@ export default function App() {
 
     if (!useGeminiMic) {
       setHandsFreeMic(false)
+      handsFreeMicRef.current = false
       setVoiceError('Browser Speech Recognition is unsupported here — type below or add GEMINI_API_KEY in .env for cloud mic.')
       return
     }
@@ -841,6 +866,7 @@ export default function App() {
     // Gemini MediaRecorder with automatic Web Audio VAD silence-stop
     if (!navigator.mediaDevices?.getUserMedia) {
       setHandsFreeMic(false)
+      handsFreeMicRef.current = false
       setVoiceError('Microphone API unavailable in this browser context.')
       return
     }
@@ -1014,6 +1040,7 @@ export default function App() {
     } catch {
       stopVadMonitor()
       setHandsFreeMic(false)
+      handsFreeMicRef.current = false
       setVoiceError('Microphone permission denied or unavailable — switched to manual/text mode.')
     }
   }, [status, cloudVoiceEnabled, cloudAsrEnabled, speechRecSupported, ttsSupported, isSpeaking, clearAutoListenTimer, clearSilenceCountdown, stopSpeechNow, stopVadMonitor, startSilenceCountdown])
@@ -1141,6 +1168,13 @@ export default function App() {
               if (!e.target.checked) clearAutoListenTimer()
             }} />
             Hands-Free Mic
+          </label>
+          <label>Speech speed{' '}
+            <select value={speechRate} onChange={e => setSpeechRate(Number(e.target.value))}>
+              <option value={0.75}>Slower (0.75×)</option>
+              <option value={0.85}>Slow (0.85×)</option>
+              <option value={1}>Normal (1×)</option>
+            </select>
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
             <input type="checkbox" checked={ttsEnabled} onChange={e => {
@@ -1276,15 +1310,30 @@ export default function App() {
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
               {!callActive ? (
-                <button
-                  style={{
-                    ...style.btn(C.green, '#FFFFFF'),
-                    border: '1px solid #166534',
-                  }}
-                  onClick={startCall}
-                >
-                  Start / Redial
-                </button>
+                <>
+                  <button
+                    data-testid="start-voice-call-btn"
+                    style={{
+                      ...style.btn(C.green, '#FFFFFF'),
+                      border: '1px solid #166534',
+                      whiteSpace: 'nowrap' as const,
+                    }}
+                    onClick={startVoiceCall}
+                  >
+                    Start Voice Call
+                  </button>
+                  <button
+                    style={{
+                      ...style.btn('#FFFFFF', C.text),
+                      border: '1px solid #D5CEC2',
+                      whiteSpace: 'nowrap' as const,
+                    }}
+                    onClick={startCall}
+                    title="Start or redial without auto-opening microphone"
+                  >
+                    Start / Redial
+                  </button>
+                </>
               ) : (
                 <>
                   <button
@@ -1294,7 +1343,7 @@ export default function App() {
                     }}
                     onClick={toggleMic}
                   >
-                    {isListening ? 'Send Now' : 'Speak'}
+                    {isListening ? 'Tap to Finish' : 'Speak'}
                   </button>
                   <button
                     style={{
@@ -1415,7 +1464,7 @@ export default function App() {
             <div ref={chatRef} className="bolai-scroll" style={{ display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
               {messages.length === 0 && (
                 <div style={{ color: C.muted, fontSize: 12, textAlign: 'center', marginTop: 20 }}>
-                  Press "Start / Redial", then speak naturally or type below
+                  Press "Start Voice Call" for hands-free voice, or "Start / Redial" to type or tap Speak
                 </div>
               )}
               {messages.map((m, i) => (

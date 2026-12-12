@@ -166,6 +166,14 @@ def ride_out_of_area(lang: str, asking_for: str = "pickup") -> str:
     return "Abhi demo sirf Indirapuram ke liye hai.\nMandir, Metro, ya Railway Station — kahan se sawaar honge?"
 
 
+def ride_same_destination(lang: str) -> str:
+    if lang == "ta":
+        return "இரண்டு இடங்களும் ஒன்றுதான். வேறு எங்கே செல்ல வேண்டும்?"
+    if lang == "mr":
+        return "दोन्ही ठिकाणं एकच आहेत. दुसरीकडे कुठे जायचं आहे?"
+    return "Pickup aur drop ek hi jagah hain. Doosra drop landmark bataiye."
+
+
 def ride_ask_destination(lang: str) -> str:
     if lang == "ta":
         return "சரி. எங்கே போக வேண்டும்?"
@@ -815,3 +823,78 @@ def finish_current_first(flow: str, lang: str) -> str:
     if lang == "hinglish":
         return f"Pehle yeh {name} finish karein. Cancel karein?"
     return f"Pehle yeh {name} poora karein. Cancel karein?"
+
+
+# ---------------------------------------------------------------------------
+# Cancellation, Capabilities, Coverage, and Rejection Recovery
+# ---------------------------------------------------------------------------
+
+def cancel_no_active(lang: str) -> str:
+    if lang == "ta":
+        return "ரத்து செய்ய செயலில் முன்பதிவு இல்லை. சவாரி, உணவு, அல்லது ரேஷன் — எது வேண்டும்?"
+    if lang == "mr":
+        return "रद्द करण्यासाठी कोणतीही सक्रिय नोंदणी नाही. रिक्षा, जेवण किंवा रेशन — काय हवे?"
+    if lang == "hinglish":
+        return "No active booking to cancel. Ride, food, ya ration card — kya chahiye?"
+    return "Abhi koi active booking nahi hai. Ride, khana, ya ration card — kya chahiye?"
+
+
+def cancel_draft_abandoned(lang: str) -> str:
+    if lang == "ta":
+        return "சரி, முடிக்காத கோரிக்கை ரத்து ஆனது. எந்த முன்பதிவும் இல்லை."
+    if lang == "mr":
+        return "ठीक आहे, अपूर्ण विनंती रद्द केली. कोणतीही नोंदणी झाली नाही."
+    if lang == "hinglish":
+        return "Theek hai, draft cancel kar diya. Koi booking nahi hui."
+    return "Theek hai, adhoori request radd kar di. Koi booking nahi hui."
+
+
+def cancel_already_confirmed(lang: str) -> str:
+    if lang == "ta":
+        return "இந்த முன்பதிவு ஏற்கனவே உறுதி ஆனது. இங்கிருந்து வெளி ரத்து செய்ய முடியாது."
+    if lang == "mr":
+        return "ही नोंदणी आधीच पक्की झाली आहे. बाहेरची रद्द प्रक्रिया येथून होत नाही."
+    if lang == "hinglish":
+        return "Booking already confirmed hai. External cancel yahan se nahi hota."
+    return "Yeh booking pakki ho chuki hai. Bahar se cancel yahan nahi hota."
+
+
+def capabilities_reply(lang: str) -> str:
+    if lang == "ta":
+        return "சவாரி, உணவு, ரேஷன் கார்டு உதவி செய்கிறேன்.\nமருத்துவமனை அல்லது காப்பீடும் கேட்கலாம்."
+    if lang == "mr":
+        return "मी रिक्षा, जेवण आणि रेशन कार्ड मदत करते.\nदवाखाना किंवा विमा देखील विचारू शकता."
+    if lang == "hinglish":
+        return "I help with rides, food, and ration card.\nYou can also ask for clinic or insurance."
+    return "Main ride, khana, aur ration card mein madad karti hoon.\nClinic ya bima bhi bol sakte hain."
+
+
+def coverage_reply(lang: str) -> str:
+    if lang == "ta":
+        return "இந்த டெமோ இந்திராபுரம் இடங்களுக்கு மட்டுமே.\nமந்திர், மெட்ரோ, ரயில் நிலையம், கடை, அல்லது கேட்."
+    if lang == "mr":
+        return "हा डेमो फक्त इंदिरापुरम भागासाठी आहे.\nमंदिर, मेट्रो, रेल्वे स्टेशन, दुकान किंवा गेट."
+    if lang == "hinglish":
+        return "This demo covers Indirapuram landmarks only.\nMandir, Metro, Railway Station, Dukaan, or Gate."
+    return "Demo sirf Indirapuram landmarks ke liye hai.\nMandir, Metro, Railway Station, Dukaan, ya Gate."
+
+
+def ride_unknown_place_choices(landmarks: list[str], lang: str) -> str:
+    opts = "\n".join(f"{i+1}. {lm}" for i, lm in enumerate(landmarks[:3]))
+    if lang == "ta":
+        return f"இந்த இடம் டெமோ பட்டியலில் இல்லை.\nஇதில் ஒன்றைத் தேர்ந்தெடுங்கள்:\n{opts}"
+    if lang == "mr":
+        return f"हे ठिकाण डेमो यादीत नाही.\nयापैकी एक निवडा:\n{opts}"
+    if lang == "hinglish":
+        return f"Yeh jagah demo list mein nahi mili.\nIn mein se chunein:\n{opts}"
+    return f"Yeh jagah demo list mein nahi mili.\nIn mein se chunein:\n{opts}"
+
+
+def ride_none_of_these_rejected(lang: str) -> str:
+    if lang == "ta":
+        return "இந்த இடம் டெமோ பட்டியலில் இல்லை. சவாரி பதிவு இல்லை.\nவேறு இடம் அல்லது ரத்து சொல்லுங்கள்."
+    if lang == "mr":
+        return "हे ठिकाण डेमो यादीत नाही. रिक्षा बुक नाही.\nदुसरे ठिकाण किंवा रद्द सांगा."
+    if lang == "hinglish":
+        return "Yeh jagah demo list mein nahi hai. Ride book nahi hui.\nDoosra landmark ya cancel bolein."
+    return "Yeh jagah demo list mein nahi hai. Ride book nahi hui.\nDoosra landmark ya cancel bolein."

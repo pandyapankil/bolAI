@@ -77,6 +77,9 @@ class DialogueSession:
     pending_cancel_confirm: bool = False
     pending_next_intent: Optional[str] = None
 
+    # Last spoken/rendered prompt for read-only repeat
+    last_reply: Optional[str] = None
+
     # Timestamp
     created_at: float = field(default_factory=time.time)
     last_active: float = field(default_factory=time.time)
@@ -91,7 +94,7 @@ class DialogueSession:
         result = []
         for item in self.cart:
             qty = item.get("qty", 1)
-            label = f"{qty}x {item['name']}" if qty > 1 else item["name"]
+            label = f"{qty}x {item['name']}" if qty > 1 else item['name']
             result.append((label, item["price"] * qty))
         return result
 

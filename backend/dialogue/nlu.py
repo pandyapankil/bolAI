@@ -68,16 +68,81 @@ CORRECTION_MARKERS = {
     "नाही", "नको", "बदला", "ऐवजी", "चूक", "badla", "aivaji",
 }
 
+CANCEL_TOKENS = {
+    "cancel", "abort", "radd", "radda", "रद्द", "कैंसल", "कॅन्सल", "ரத்து",
+}
+
+CANCEL_PHRASES = (
+    "cancel karo", "cancel kar do", "cancel my", "cancel the", "cancel ride",
+    "cancel order", "cancel booking", "cancel request",
+    "band karo", "stop booking", "never mind", "nevermind",
+    "रद्द करो", "रद्द करा", "बंद करो", "रहने दो", "राहू द्या",
+    "ரத்து செய்", "வேண்டாம் ரத்து",
+)
+
+REPEAT_TOKENS = {
+    "repeat", "pardon", "dobara", "dubara", "firse",
+    "दोबारा", "दुबारा", "पुन्हा", "மீண்டும்", "மறுபடியும்",
+}
+
+REPEAT_PHRASES = (
+    "say again", "say that again", "one more time", "once more",
+    "phir se bolo", "phir se bolna", "phir se batao", "phir se bataiye",
+    "wapas bolo", "wapas batao", "ek baar aur", "slowly repeat",
+    "repeat that", "repeat slowly",
+    "फिर से बोलो", "फिर से बताओ", "वापस बोलो", "एक बार और",
+    "पुन्हा सांगा", "परत सांगा", "पुन्हा बोला",
+    "திரும்ப சொல்லுங்கள்", "மீண்டும் சொல்லுங்கள்",
+)
+
+HELP_PHRASES = (
+    "what can you do", "what do you do", "what all can you do",
+    "what services", "which services", "how can you help", "what help",
+    "kya kar sakte", "kya kya kar", "kya madad", "kaunsi seva", "kaun si seva",
+    "क्या कर सकते", "क्या क्या कर", "कौन सी सेवा",
+    "काय करू शकता", "कोणत्या सेवा",
+    "என்ன செய்ய முடியும்", "என்ன சேவை",
+)
+
+HELP_STANDALONE_TOKENS = {
+    "help", "menu", "options", "services", "capabilities",
+    "madad", "मदद", "मदत", "உதவி",
+}
+
+HELP_FILLER_TOKENS = {
+    "please", "plz", "ji", "bhai", "karo", "kariye", "batao", "bataiye",
+    "kya", "hai", "chahiye", "mujhe", "me", "give", "show", "tell",
+}
+
+COVERAGE_PHRASES = (
+    "which places", "what places", "which area", "which areas",
+    "where do you cover", "where do you operate", "where do you work",
+    "what locations", "coverage", "service area", "areas covered",
+    "kaunsi jagah", "kaun si jagah", "kahan kahan", "kahan tak", "kin jagahon",
+    "कौन सी जगह", "कहाँ तक", "कोणत्या भागात", "எந்த இடங்கள்",
+)
+
+NONE_OF_THESE_PHRASES = (
+    "none of these", "none of those", "none of them", "not these", "not any",
+    "nothing matches", "in mein se koi nahi", "inme se koi nahi", "inmein se koi nahi",
+    "koi bhi nahi", "koi nahi", "koi nahin",
+    "इनमें से कोई नहीं", "कोई नहीं",
+    "यापैकी नाही", "यापैकी काहीही नाही", "कोणतेही नाही",
+    "இதில் எதுவும் இல்லை", "எதுவும் இல்லை",
+)
+
 RIDE_INTENT = {
-    "ride", "auto", "car", "cab", "taxi", "sawari", "gaadi", "book",
-    "ऑटो", "कार", "टैक्सी", "कैब", "गाड़ी", "सवारी", "बुक", "जाना", "चलो",
+    "ride", "auto", "car", "cab", "taxi", "sawari", "gaadi",
+    "ऑटो", "कार", "टैक्सी", "कैब", "गाड़ी", "सवारी", "जाना", "चलो",
     "சவாரி", "ஆட்டோ", "கார்", "டாக்ஸி", "வாகனம்", "ஏற", "போக",
     "रिक्षा", "गाडी", "प्रवास", "riksha", "pravas",
 }
 
 RIDE_INTENT_PHRASES = (
-    "auto book", "ride chahiye", "book karna", "cab book", "jana hai", "jaana hai",
-    "बुक करना", "सवारी चाहिए", "जाना है",
+    "auto book", "ride book", "cab book", "car book", "taxi book",
+    "book a ride", "book ride", "book an auto", "book auto", "book a cab", "book cab", "book a car", "book taxi",
+    "ride chahiye", "jana hai", "jaana hai",
+    "ऑटो बुक", "सवारी बुक", "कैब बुक", "कार बुक", "सवारी चाहिए", "जाना है",
     "சவாரி வேண்டும்", "ஆட்டோ வேண்டும்",
     "रिक्षा पाहिजे", "रिक्षा बुक", "गाडी पाहिजे", "जायचे आहे", "जायचं आहे", "riksha pahije",
 )
@@ -271,6 +336,8 @@ def is_affirmative(text: str) -> bool:
         return False
     if "?" in norm or "？" in norm:
         return False
+    if is_repeat_request(norm):
+        return False
     tokens_list = _tokenise_list(norm)
     if not tokens_list:
         return False
@@ -286,6 +353,62 @@ def is_affirmative(text: str) -> bool:
 
 def is_negative(text: str) -> bool:
     return _has_negative(text)
+
+
+def is_cancel_request(text: str) -> bool:
+    """True when caller asks to cancel/abort a booking or order (distinct from slot correction)."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return False
+    tokens = _tokenise(norm)
+    if tokens & CANCEL_TOKENS:
+        return True
+    return any(p in norm for p in CANCEL_PHRASES)
+
+
+def is_repeat_request(text: str) -> bool:
+    """True when caller asks BolAI to repeat its last prompt (must stay read-only)."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return False
+    tokens = _tokenise(norm)
+    if tokens & REPEAT_TOKENS:
+        return True
+    return any(p in norm for p in REPEAT_PHRASES)
+
+
+def is_help_request(text: str) -> bool:
+    """True for explicit capability/service queries without catching arbitrary unknown tasks."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return False
+    if any(p in norm for p in HELP_PHRASES):
+        return True
+    tokens_list = _tokenise_list(norm)
+    tokens = set(tokens_list)
+    if not (tokens & HELP_STANDALONE_TOKENS):
+        return False
+    leftover = [t for t in tokens_list if t not in HELP_STANDALONE_TOKENS and t not in HELP_FILLER_TOKENS]
+    return len(leftover) == 0
+
+
+def is_coverage_request(text: str) -> bool:
+    """True when caller asks which places/areas BolAI covers."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return False
+    return any(p in norm for p in COVERAGE_PHRASES)
+
+
+def is_none_of_these(text: str) -> bool:
+    """True when caller rejects offered landmark/option suggestions."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return False
+    if any(p in norm for p in NONE_OF_THESE_PHRASES):
+        return True
+    tokens = _tokenise(norm)
+    return tokens <= {"none", "neither", "नहीं", "नाही"} and bool(tokens & {"none", "neither"})
 
 
 def is_correction(text: str) -> bool:

@@ -112,14 +112,16 @@ _BENIGN_TURN_TOKENS = {
     # Connectors / prepositions / pronouns / politeness
     "se", "to", "from", "tak", "at", "on", "in", "by", "near", "paas", "pas",
     "ke", "ka", "ki", "ko", "pe", "par", "me", "mein", "aur", "ya", "or", "and",
-    "the", "a", "an", "this", "that", "here", "there", "my", "mera", "meri", "mere",
+    "the", "a", "an", "this", "that", "here", "there", "i", "me", "my", "mera", "meri", "mere",
     "apna", "apne", "hum", "mujhe", "humein", "humko", "aap", "ji", "bhai", "amma",
+    "can", "you", "could", "would", "get", "find", "book", "take", "drop",
     # Ride / route / food intent & conversational tokens
-    "pickup", "pick", "up", "drop", "destination", "address", "delivery", "area",
+    "pickup", "pick", "up", "destination", "address", "delivery", "area",
     "landmark", "sawaar", "uthao", "uthana", "jaana", "jana", "jaunga", "jaungi",
-    "jau", "janaa", "aana", "ana", "chahiye", "chahte", "chahti", "book", "karo",
+    "jau", "janaa", "aana", "ana", "chahiye", "chahte", "chahti", "karo",
     "karna", "karein", "karen", "karne", "kar", "kiya", "ride", "auto", "car",
-    "cab", "taxi", "order", "khana", "food", "hai", "hain", "ho", "tha", "thi",
+    "cab", "taxi", "rickshaw", "sawari", "gaadi",
+    "order", "khana", "food", "hai", "hain", "ho", "tha", "thi",
     "please", "pls", "go", "going", "want", "need", "reach", "send", "bhej", "bhejo",
     "lena", "le", "lo", "do", "de", "dena", "haan", "ha", "yes", "ok", "okay",
     "theek", "thik", "nahi", "no", "not", "1", "2", "3", "one", "two", "three",
@@ -144,6 +146,18 @@ def has_external_place(text: str) -> bool:
     low = nlu.normalize_indic(text).lower()
     tokens = nlu._tokenise(low)
     return bool(tokens & EXTERNAL_PLACES) or any(p in low for p in EXTERNAL_PLACE_PHRASES)
+
+
+def has_unknown_place_tokens(text: str) -> bool:
+    """
+    True when an utterance includes non-conversational words (e.g. 'HSR Layout' or 'Airport')
+    after ruling out known landmarks, vague pickup phrases, and external cities.
+    """
+    tokens = nlu._tokenise(text or "")
+    if not tokens:
+        return False
+    explained = set(_LOCAL_AREA_TOKENS) | set(_BENIGN_TURN_TOKENS) | nlu.RIDE_INTENT | nlu.RIDE_TYPE_AUTO | nlu.RIDE_TYPE_CAR
+    return bool(tokens - explained)
 
 
 def has_unrecognized_qualifier(text: str, lm: Landmark) -> bool:
