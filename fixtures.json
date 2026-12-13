@@ -39,6 +39,11 @@
     { "type": "auto", "fare": 80, "eta_minutes": 6 },
     { "type": "car", "fare": 210, "eta_minutes": 4 }
   ],
+  "demo_ride_quotes": [
+    { "provider": "Savera", "type": "auto", "fare": 80, "eta_minutes": 6 },
+    { "provider": "Raahi", "type": "auto", "fare": 95, "eta_minutes": 3 },
+    { "provider": "Safar", "type": "car", "fare": 210, "eta_minutes": 4 }
+  ],
   "driver": {
     "name": "Suresh",
     "plate": "HR26 TK 4371"

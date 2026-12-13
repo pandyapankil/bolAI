@@ -239,12 +239,12 @@ def ride_quote_options(rides: list, lang: str) -> str:
         lines.append(f"{i+1}. {r_label} — {format_amount(r.fare)}, {eta_str}")
     opts = "\n".join(lines)
     if lang == "ta":
-        return f"கீழே உள்ள வாகனங்கள் உள்ளன:\n{opts}\nஎது வேண்டும்?"
+        return f"கீழே உள்ள வாகனங்கள் உள்ளன:\n{opts}\nமற்ற கட்டணங்களுக்கு “கட்டணங்களை ஒப்பிடு” என்று சொல்லுங்கள்.\nஎது வேண்டும்?"
     if lang == "mr":
-        return f"हे पर्याय उपलब्ध आहेत:\n{opts}\nकोणती गाडी बुक करू?"
+        return f"हे पर्याय उपलब्ध आहेत:\n{opts}\nइतर दरांसाठी “भाडे तुलना करा” म्हणा.\nकोणती गाडी बुक करू?"
     if lang == "hinglish":
-        return f"Options yeh hain:\n{opts}\nKaunsa lena hai?"
-    return f"Yeh options hain:\n{opts}\nKaunsa lena chahenge aap?"
+        return f"Options yeh hain:\n{opts}\nAur rates ke liye “Compare fares” boliye.\nKaunsa lena hai?"
+    return f"Yeh options hain:\n{opts}\nAur kirayon ke liye “Compare fares” boliye.\nKaunsa lena chahenge aap?"
 
 
 def ride_confirm_read_back(pickup: str, destination: str, ride_type: str, fare: int, lang: str) -> str:
@@ -271,14 +271,14 @@ def ride_confirm_read_back(pickup: str, destination: str, ride_type: str, fare: 
             f"Details yeh hai.\n"
             f"Pickup: {pickup}.\n"
             f"Drop: {destination}.\n"
-            f"{ride_type.capitalize()}, {format_amount(fare)}.\n"
+            f"{ride_type.title()}, {format_amount(fare)}.\n"
             f"Book karun?"
         )
     return (
         f"Yeh rahi details.\n"
         f"Pickup: {pickup}.\n"
         f"Destination: {destination}.\n"
-        f"{ride_type.capitalize()}, {format_amount(fare)}.\n"
+        f"{ride_type.title()}, {format_amount(fare)}.\n"
         f"Book karun, aap ke liye?"
     )
 

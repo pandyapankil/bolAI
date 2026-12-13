@@ -6,6 +6,7 @@ Auto-creates schema on first import.
 from __future__ import annotations
 import sqlite3
 import json
+from dataclasses import asdict
 import os
 import re
 import time
@@ -256,6 +257,8 @@ def save_dropped_session(session, ttl_seconds: float = 1800.0) -> None:
         "pickup": session.pickup,
         "destination": session.destination,
         "ride_type": session.ride_type,
+        "ride_provider": session.ride_provider,
+        "provider_quotes": [asdict(q) for q in session.provider_quotes],
         "restaurant": session.restaurant,
         "restaurant_eta": session.restaurant_eta,
         "cart": session.cart,

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { api, GuardrailEvent, SessionState, StatusResponse } from './api'
+import { RideFares } from './RideFares'
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 const C = {
@@ -1461,7 +1462,7 @@ export default function App() {
           {/* Chat transcript + Quick Sample Chips */}
           <div data-testid="chat-panel" style={{ ...style.panel, flex: 1, minHeight: 0, overflow: 'hidden' }}>
             <div style={style.panelTitle}>Conversation — {selectedPersona.name}</div>
-            <div ref={chatRef} className="bolai-scroll" style={{ display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
+            <div ref={chatRef} className="bolai-scroll bolai-chat-history" style={{ display: 'flex', flexDirection: 'column' as const, paddingRight: 4 }}>
               {messages.length === 0 && (
                 <div style={{ color: C.muted, fontSize: 12, textAlign: 'center', marginTop: 20 }}>
                   Press "Start Voice Call" for hands-free voice, or "Start / Redial" to type or tap Speak
@@ -1550,7 +1551,7 @@ export default function App() {
                   {showQaTools && <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: C.input, padding: '2px 6px', borderRadius: 4, border: `1px solid ${C.border}` }}>{session.sub_step}</code></div>}
                   {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span><strong>{session.pickup}</strong></div>}
                   {session.destination && <div><span style={{ color: C.muted }}>Drop: </span><strong>{session.destination}</strong></div>}
-                  {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_type}</strong></div>}
+                  {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_provider} {session.ride_type}</strong></div>}
                   {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span><strong>{session.restaurant}</strong></div>}
                   {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span><strong>{session.delivery_address}</strong></div>}
                   {session.booking_committed && <div><span style={style.tag(C.green)}>✓ Booked</span></div>}
@@ -1559,7 +1560,7 @@ export default function App() {
                   {session.pack_committed && <div><span style={style.tag(C.green)}>✓ Confirmed</span></div>}
                   {session.silence_timeout_count > 0 && <div><span className="bolai-tabular" style={style.tag(C.amber)}>Silence ×{session.silence_timeout_count}</span></div>}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: C.muted }}>
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, fontSize: 10, color: C.muted }}>
                   {(() => {
                     const step = session.sub_step
                     const done = session.booking_committed || session.food_ordered || session.paperwork_done || session.pack_committed || session.state === 'completed'
@@ -1584,6 +1585,7 @@ export default function App() {
                     ))
                   })()}
                 </div>
+                <RideFares session={session} onSay={sendTurnText} />
               </div>
             ) : (
               <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial" — or try speaking Hindi, Hinglish, Tamil, or Marathi directly.</div>

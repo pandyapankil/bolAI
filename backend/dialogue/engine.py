@@ -11,6 +11,7 @@ from typing import Optional
 from .models import DialogueSession, DialogueState
 from .fixtures_loader import (
     LANDMARKS, RIDES, RESTAURANTS, DRIVER, PAPERWORK, PAPERWORK_FIELDS,
+    RideOption, demo_ride_quotes,
     PAPERWORK_LABELS, PAPERWORK_LABELS_TAMIL, PAPERWORK_LABELS_MARATHI,
     resolve_landmark, ambiguous_landmarks, is_vague_pickup, has_external_place, has_unknown_place_tokens,
     inspect_landmark_candidate, is_home_pickup, is_local_confirmation, is_external_confirmation,
@@ -19,7 +20,7 @@ from .fixtures_loader import (
 )
 from .language import update_session_language, is_language_switch_only
 from .formatter import digits_spaced, chars_spaced, clamp_spoken_sentences
-from . import nlu
+from . import nlu, ride_comparison as comparison
 from . import pack_runner
 from . import templates as T
 
@@ -373,6 +374,8 @@ class DialogueEngine:
         session.pickup = None
         session.destination = None
         session.ride_type = None
+        session.ride_provider = ""
+        session.provider_quotes = []
         session.booking_committed = False
         session.restaurant = None
         session.restaurant_eta = 0
@@ -402,13 +405,9 @@ class DialogueEngine:
             if session.sub_step == "ask_destination":
                 return T.ride_ask_destination(lang)
             if session.sub_step == "select_vehicle":
-                return T.ride_quote_options(RIDES, lang)
+                return self._ride_menu(session)
             if session.sub_step == "confirm_booking":
-                ride = next((r for r in RIDES if r.type == session.ride_type), RIDES[0])
-                return T.ride_confirm_read_back(
-                    session.pickup or "?", session.destination or "?",
-                    ride.type, ride.fare, lang
-                )
+                return self._ride_confirmation_text(session)
         if session.state == DialogueState.FOOD_FLOW:
             if session.sub_step == "ask_area":
                 return T.food_ask_area(lang)
@@ -476,6 +475,8 @@ class DialogueEngine:
                 pickup=dropped_session.get("pickup"),
                 destination=dropped_session.get("destination"),
                 ride_type=dropped_session.get("ride_type"),
+                ride_provider=dropped_session.get("ride_provider", ""),
+                provider_quotes=[RideOption(**q) for q in dropped_session.get("provider_quotes", [])],
                 booking_committed=dropped_session.get("booking_committed", False),
                 restaurant=dropped_session.get("restaurant"),
                 restaurant_eta=dropped_session.get("restaurant_eta", 0),
@@ -643,14 +644,7 @@ class DialogueEngine:
 
         if flow == "ride_flow":
             if session.pickup and session.destination and session.ride_type:
-                session.sub_step = "confirm_booking"
-                ride = resolve_ride(session.ride_type)
-                if ride:
-                    reply = T.ride_confirm_read_back(
-                        session.pickup, session.destination,
-                        ride.type, ride.fare, lang
-                    )
-                    return self._reply_turn(reply, session)
+                return self._ride_read_back(session)
             if session.pickup and session.destination:
                 return self._ride_offer_vehicles(session)
             if session.pickup:
@@ -952,7 +946,7 @@ class DialogueEngine:
         target = replacement or text
 
         ride_new = resolve_ride(target)
-        if ride_new and nlu.is_correction(text):
+        if ride_new and not session.provider_quotes and nlu.is_correction(text):
             session.ride_type = ride_new.type
             return "ride_type"
 
@@ -1348,55 +1342,103 @@ class DialogueEngine:
         session.sub_step = "ask_destination"
         return self._reply_turn(T.ride_same_destination(session.language), session)
 
+    @staticmethod
+    def _ride_menu(session: DialogueSession) -> str:
+        if session.provider_quotes:
+            return comparison.provider_menu(session.provider_quotes, session.language)
+        return T.ride_quote_options(RIDES, session.language)
+
+    @staticmethod
+    def _ride_confirmation_text(session: DialogueSession) -> str:
+        ride = session.selected_ride()
+        if not ride:
+            return DialogueEngine._ride_menu(session)
+        vehicle = comparison.label(ride, session.language) if ride.provider else ride.type
+        return T.ride_confirm_read_back(session.pickup, session.destination, vehicle, ride.fare, session.language)
+
     def _ride_offer_vehicles(self, session: DialogueSession) -> TurnResult:
         retry = self._check_ride_endpoints(session)
         if retry:
             return retry
-        lang = session.language
         session.sub_step = "select_vehicle"
-        reply = T.ride_quote_options(RIDES, lang)
-        return self._reply_turn(reply, session)
+        session.ride_type = None
+        session.ride_provider = ""
+        return self._reply_turn(self._ride_menu(session), session)
+
+    def _select_quote(self, session: DialogueSession, ride: RideOption) -> TurnResult:
+        session.ride_type = ride.type
+        session.ride_provider = ride.provider
+        return self._ride_read_back(session)
+
+    def _handle_ride_options(self, session: DialogueSession, text: str) -> Optional[TurnResult]:
+        """Shared menu commands at selection and read-back. None of these can commit."""
+        lang = session.language
+        if comparison.wants_providers(text):
+            quotes = session.provider_quotes or demo_ride_quotes()
+            if quotes:
+                session.provider_quotes = quotes
+                return self._ride_offer_vehicles(session)
+            return self._reply_turn(comparison.unavailable(lang) + "\n" + self._reprompt_current_step(session), session)
+
+        options = session.ride_options
+        index = comparison.numbered_choice(text, options)
+        if index is not None:
+            return self._select_quote(session, options[index])
+        choice = comparison.preference_selection(text, options)
+        if choice:
+            return self._select_quote(session, choice)
+        answer = comparison.answer(text, options, lang)
+        if answer:
+            confirming = session.sub_step == "confirm_booking"
+            if confirming:
+                # Make clear which offer a subsequent yes would approve.
+                answer += "\n" + self._ride_confirmation_text(session)
+            return self._reply_turn(answer, session, guardrail={
+                "kind": "consent_blocked" if confirming else "fare_comparison",
+                "label": "Fare comparison", "detail": "Information only — no booking made",
+            })
+        if session.provider_quotes:
+            _, replacement = nlu.extract_correction_parts(text)
+            if not replacement and nlu.is_negative(text):
+                return None
+            matches = comparison.match_provider_choice(replacement or text, options)
+            if len(matches) == 1:
+                return self._select_quote(session, matches[0])
+            if matches:
+                return self._ride_offer_vehicles(session)
+        return None
 
     def _ride_handle_vehicle_select(self, session: DialogueSession, text: str,
                                     confidence: float, is_obscured: bool = False) -> TurnResult:
-        lang = session.language
-
         if confidence < 0.7 or is_obscured:
-            return self._reply_turn(T.ride_quote_options(RIDES, lang), session)
-
+            return self._reply_turn(self._ride_menu(session), session)
+        result = self._handle_ride_options(session, text)
+        if result:
+            return result
         if nlu.is_correction(text):
             updated = self._apply_ride_correction(session, text)
             if updated in ("pickup", "destination"):
                 return self._ride_offer_vehicles(session)
-
-        numbered_idx = nlu.parse_numbered_choice(text, RIDES)
-        if numbered_idx is not None:
-            session.ride_type = RIDES[numbered_idx].type
-            return self._ride_read_back(session)
-
+        if session.provider_quotes:
+            return self._ride_offer_vehicles(session)
         ride = resolve_ride(text)
         if ride:
-            session.ride_type = ride.type
-            return self._ride_read_back(session)
-
+            return self._select_quote(session, ride)
         session.slot_retry_counts["ride_type"] = session.slot_retry_counts.get("ride_type", 0) + 1
         if session.slot_retry_counts["ride_type"] >= 2:
-            reply = T.confidence_retry_choices([r.type.capitalize() for r in RIDES], lang)
+            reply = T.confidence_retry_choices([r.type.capitalize() for r in RIDES], session.language)
         else:
-            reply = T.ride_quote_options(RIDES, lang)
+            reply = self._ride_menu(session)
         return self._reply_turn(reply, session)
 
     def _ride_read_back(self, session: DialogueSession) -> TurnResult:
         retry = self._check_ride_endpoints(session)
         if retry:
             return retry
-        lang = session.language
+        if not session.selected_ride():
+            return self._ride_offer_vehicles(session)
         session.sub_step = "confirm_booking"
-        ride = next(r for r in RIDES if r.type == session.ride_type)
-        reply = T.ride_confirm_read_back(
-            session.pickup, session.destination, ride.type, ride.fare, lang
-        )
-        return self._reply_turn(reply, session)
+        return self._reply_turn(self._ride_confirmation_text(session), session)
 
     def _ride_handle_confirm(self, session: DialogueSession, text: str,
                              confidence: float, is_obscured: bool = False) -> TurnResult:
@@ -1405,11 +1447,11 @@ class DialogueEngine:
             return retry
         lang = session.language
 
+        ride = session.selected_ride()
+        if not ride:
+            return self._ride_offer_vehicles(session)
         if confidence < 0.7 or is_obscured:
-            ride = next((r for r in RIDES if r.type == session.ride_type), RIDES[0])
-            reply = T.ride_confirm_read_back(
-                session.pickup, session.destination, ride.type, ride.fare, lang
-            )
+            reply = self._ride_confirmation_text(session)
             return self._reply_turn(
                 reply, session,
                 guardrail={
@@ -1431,6 +1473,10 @@ class DialogueEngine:
                 },
             )
 
+        result = self._handle_ride_options(session, text)
+        if result:
+            return result
+
         if nlu.is_ride_confirm_approval(text):
             if session.booking_committed:
                 return self._reply_turn(T.already_booked(lang), session)
@@ -1438,13 +1484,16 @@ class DialogueEngine:
             session.sub_step = "completed"
             session.state = DialogueState.COMPLETED
 
-            ride = next(r for r in RIDES if r.type == session.ride_type)
             booked_reply = T.ride_booked(DRIVER["name"], DRIVER["plate"], ride.eta_minutes, lang, fare=ride.fare)
             receipt_text = T.receipt_ride(
                 DRIVER["name"], DRIVER["plate"],
                 session.pickup, session.destination,
                 ride.fare, ride.eta_minutes, lang
             )
+            if ride.provider:
+                service = comparison.label(ride, lang)
+                booked_reply = f"{service}.\n{booked_reply}"
+                receipt_text += f"\n{service} · Demo"
             receipt = {
                 "type": "ride",
                 "caller_phone": session.caller_phone,
@@ -1456,6 +1505,7 @@ class DialogueEngine:
                     "pickup": session.pickup,
                     "destination": session.destination,
                     "ride_type": ride.type,
+                    **({"provider": ride.provider} if ride.provider else {}),
                     "fare": ride.fare,
                     "eta_minutes": ride.eta_minutes,
                     "driver": DRIVER["name"],
@@ -1485,10 +1535,7 @@ class DialogueEngine:
                 },
             )
 
-        ride = next(r for r in RIDES if r.type == session.ride_type)
-        reply = T.ride_confirm_read_back(
-            session.pickup, session.destination, ride.type, ride.fare, lang
-        )
+        reply = self._ride_confirmation_text(session)
         return self._reply_turn(
             reply, session,
             guardrail={

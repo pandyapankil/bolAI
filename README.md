@@ -28,6 +28,21 @@ Open **[http://localhost:3000](http://localhost:3000)** (or test the live Cloud 
 
 ---
 
+### Compare simulated ride fares
+
+Choose **Vishal** and start a call. Say “Ride chahiye” → “Mandir” → “Railway Station”.
+The original two choices are still Auto (₹80) and Car (₹210). Say **“Compare fares”**
+or click the button in Live Call Status to hear three simulated provider quotes instead.
+
+- Ask “Kaunsa sasta hai?” (Savera Auto, ₹80, 6 min), “Jaldi kaunsa aayega?”
+  (Raahi Auto, ₹95, 3 min), or “Kitna difference hai?” (₹15 more for a pickup 3 minutes sooner).
+- Ask “₹100 ke andar?” to hear both autos. Option 3 is Safar Car (₹210, 4 min).
+- Say “Option two” for the full read-back. “Haan, ruko” leaves it pending;
+  only a separate “Haan, book kar do” creates the simulated booking and receipt.
+
+The providers are fictional. `demo_ride_quotes` in `fixtures.json` supplies flat prices and pickup times,
+not live fare estimates, MCP calls or dispatch to any ride platform.
+
 ## Environment Variables & API Keys
 
 **Zero environment variables are required to run BolAI locally.** If omitted (no `.env`), every setting falls back safely to keyless browser voice/text mode and simulated SMS/dispatch. See [`.env.example`](.env.example):

@@ -4,6 +4,7 @@ rides, driver, paperwork, and callers. This is the single source of truth —
 no data is invented anywhere in the codebase.
 """
 from __future__ import annotations
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -328,11 +329,12 @@ def resolve_restaurant(text: str) -> Optional[Restaurant]:
 # Rides
 # ---------------------------------------------------------------------------
 
+@dataclass(frozen=True)
 class RideOption:
-    def __init__(self, d: dict):
-        self.type: str = d["type"]          # "auto" | "car"
-        self.fare: int = d["fare"]
-        self.eta_minutes: int = d["eta_minutes"]
+    type: str
+    fare: int
+    eta_minutes: int
+    provider: str = ""
 
     def matches(self, text: str) -> bool:
         t = nlu.normalize_indic(text).lower()
@@ -343,8 +345,13 @@ class RideOption:
         )
 
 
-RIDES: list[RideOption] = [RideOption(d) for d in _DATA["rides"]]
+RIDES: list[RideOption] = [RideOption(**d) for d in _DATA["rides"]]
 DRIVER: dict = _DATA["driver"]
+
+
+def demo_ride_quotes() -> list[RideOption]:
+    """Flat demo fares. Missing or unavailable providers never get a made-up quote."""
+    return [RideOption(**row) for row in _DATA.get("demo_ride_quotes", []) if row.get("fare") is not None][:3]
 
 
 def resolve_ride(text: str) -> Optional[RideOption]:

@@ -29,6 +29,8 @@ export interface SessionState {
   pickup: string | null
   destination: string | null
   ride_type: string | null
+  ride_provider: string
+  ride_options: Array<{ provider: string; type: 'auto' | 'car'; fare: number; eta_minutes: number }>
   booking_committed: boolean
   restaurant: string | null
   cart: any[]

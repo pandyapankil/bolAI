@@ -2,10 +2,12 @@
 Session model and state machine enums.
 """
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Optional
 import time
+
+from .fixtures_loader import RIDES, RideOption
 
 
 class DialogueState(str, Enum):
@@ -34,6 +36,9 @@ class DialogueSession:
     pickup: Optional[str] = None
     destination: Optional[str] = None
     ride_type: Optional[str] = None   # "auto" | "car"
+    # Preserve the exact menu and DTMF numbering on redial, not just the vehicle type.
+    provider_quotes: list[RideOption] = field(default_factory=list)
+    ride_provider: str = ""
     booking_committed: bool = False
 
     # Food slots
@@ -87,6 +92,14 @@ class DialogueSession:
     def touch(self):
         self.last_active = time.time()
 
+    @property
+    def ride_options(self) -> list[RideOption]:
+        return self.provider_quotes or RIDES
+
+    def selected_ride(self) -> Optional[RideOption]:
+        return next((q for q in self.ride_options
+                     if q.type == self.ride_type and q.provider == self.ride_provider), None)
+
     def cart_total(self) -> int:
         return sum(item["price"] * item.get("qty", 1) for item in self.cart)
 
@@ -119,6 +132,9 @@ class DialogueSession:
             "pickup": self.pickup,
             "destination": self.destination,
             "ride_type": self.ride_type,
+            "ride_provider": self.ride_provider,
+            "ride_options": [asdict(q) for q in self.ride_options]
+            if self.state == DialogueState.RIDE_FLOW and self.sub_step in ("select_vehicle", "confirm_booking") else [],
             "booking_committed": self.booking_committed,
             "restaurant": self.restaurant,
             "restaurant_eta": self.restaurant_eta,
