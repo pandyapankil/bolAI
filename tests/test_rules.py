@@ -569,6 +569,44 @@ def test_adversarial_consent_gate_rejects_quoted_question_and_negated_yes():
     assert res_ok.receipt is not None
 
 
+def test_ride_final_confirm_requires_whole_reply_approval(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "ride_whole_reply_consent.db"))
+    db.init_db()
+    db.reset_demo_data()
+
+    # Four non-approving replies that contain "yes", "haan", or "okay" must keep ride pending with 0 receipts
+    for non_approval in (
+        "Okay, got the fare",
+        "Yes, pickup is Mandir",
+        "Haan, samajh gaya",
+        "Yes, let me think",
+    ):
+        db.reset_demo_data()
+        engine = DialogueEngine()
+        session = _setup_ride_at_confirm(engine)
+        res = engine.process_turn(session, non_approval, confidence=0.98)
+        assert session.state.value == "ride_flow"
+        assert session.sub_step == "confirm_booking"
+        assert session.pickup == "Sai Baba Mandir"
+        assert session.destination == "Railway Station"
+        assert session.booking_committed is False
+        assert res.receipt is None
+        assert res.guardrail and res.guardrail["kind"] == "consent_blocked"
+        assert len(db.get_receipts()) == 0
+
+    # Clean whole-reply approvals work and remain idempotent
+    for clear_approval in ("haan", "haan, book kar do", "yes, book it"):
+        db.reset_demo_data()
+        engine = DialogueEngine()
+        session = _setup_ride_at_confirm(engine)
+        res_book = engine.process_turn(session, clear_approval, confidence=0.98)
+        assert session.booking_committed is True
+        assert res_book.receipt is not None
+        res_dup = engine.process_turn(session, clear_approval, confidence=0.98)
+        assert res_dup.receipt is None
+        assert res_dup.guardrail and res_dup.guardrail["kind"] == "idempotent_guard"
+
+
 def test_anonymous_calls_do_not_share_drop_resume():
     db.init_db()
     db.reset_demo_data()

@@ -1431,7 +1431,7 @@ class DialogueEngine:
                 },
             )
 
-        if nlu.is_affirmative(text):
+        if nlu.is_ride_confirm_approval(text):
             if session.booking_committed:
                 return self._reply_turn(T.already_booked(lang), session)
             session.booking_committed = True

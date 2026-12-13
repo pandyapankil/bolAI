@@ -369,6 +369,30 @@ def is_affirmative(text: str) -> bool:
     return bool(tokens & AFFIRMATIVE)
 
 
+_RIDE_APPROVAL_FILLER = {
+    "hai", "है", "आहे", "aahe", "sure",
+    "book", "kar", "karo", "kariye", "kardo", "karna", "dijiye", "do", "de", "dena",
+    "it", "please", "pls", "go", "ahead", "kara",
+    "बुक", "कर", "करो", "करिए", "करदो", "दीजिए", "दो", "करा",
+    "பதிவு", "செய்யுங்கள்",
+}
+_RIDE_APPROVAL_ALLOWED = AFFIRMATIVE | _RIDE_APPROVAL_FILLER
+
+
+def is_ride_confirm_approval(text: str) -> bool:
+    """
+    Whole-reply explicit approval for final ride confirmation.
+    Rejects replies that merely contain 'yes'/'haan'/'okay' alongside other words.
+    """
+    if not is_affirmative(text) or is_wait_or_deferral(text):
+        return False
+    tokens_list = _tokenise_list(normalize_indic(text).lower().strip())
+    if not tokens_list:
+        return False
+    tokens = set(tokens_list)
+    return tokens <= _RIDE_APPROVAL_ALLOWED and bool(tokens & AFFIRMATIVE)
+
+
 def is_negative(text: str) -> bool:
     return _has_negative(text)
 
