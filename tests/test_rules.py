@@ -117,6 +117,48 @@ def test_numbered_choice_after_two_obscured_pickups_does_not_loop():
     assert "kahan" in r3.reply.lower()
 
 
+def test_noisy_pickup_choice_hints_exact_landmark_and_requires_clear_number():
+    engine = DialogueEngine()
+    session = engine.start_call("+919810000003").session
+    engine.process_turn(session, "Auto book karna hai", confidence=0.95)
+    engine.process_turn(session, "...", confidence=0.4, is_obscured=True)
+    r_menu = engine.process_turn(session, "...", confidence=0.4, is_obscured=True)
+    assert "1. Sai Baba Mandir" in r_menu.reply and "2. Sharma ji ki Dukaan" in r_menu.reply
+    assert session.pending_slot == "pickup_choice"
+    assert session.pickup is None
+
+    # Obscured / low-conf exact alias match names the landmark + bare number without setting pickup or creating receipt
+    r_hint1 = engine.process_turn(session, "Mandir", confidence=0.4, is_obscured=True)
+    assert r_hint1.reply == "Shayad maine Sai Baba Mandir suna. One boliye ya 1 dabaiye."
+    assert "option one" not in r_hint1.reply.lower()
+    assert session.pickup is None and session.pending_slot == "pickup_choice" and r_hint1.receipt is None
+
+    r_hint2 = engine.process_turn(session, "kirana", confidence=0.5)
+    assert r_hint2.reply == "Shayad maine Sharma ji ki Dukaan suna. Two boliye ya 2 dabaiye."
+    assert session.pickup is None and session.pending_slot == "pickup_choice" and r_hint2.receipt is None
+
+    # Unknown, blank, unoffered, or obscured number must NOT select pickup
+    for bad_txt, conf, obs in (
+        ("", 0.4, True),
+        ("...", 0.4, True),
+        ("Metro", 0.4, True),
+        ("1", 0.4, True),
+        ("one", 0.9, True),
+        ("2", 0.5, False),
+    ):
+        r_bad = engine.process_turn(session, bad_txt, confidence=conf, is_obscured=obs)
+        assert session.pickup is None, f"Should not set pickup on {bad_txt!r} (conf={conf}, obs={obs})"
+        assert session.pending_slot == "pickup_choice"
+        assert r_bad.receipt is None
+
+    # Clear bare word ("One") or digit ("2") advances cleanly
+    r_ok = engine.process_turn(session, "One", confidence=0.95)
+    assert session.pickup == "Sai Baba Mandir"
+    assert session.sub_step == "ask_destination"
+    assert session.pending_slot is None
+    assert r_ok.receipt is None
+
+
 def test_correction_negation_resolves_replacement():
     assert resolve_ride("Auto nahi, Car").type == "car"
     assert resolve_landmark("Metro nahi, Railway Station").name == "Railway Station"

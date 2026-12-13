@@ -1065,6 +1065,25 @@ class DialogueEngine:
         if low_conf:
             session.obscured_pickup_count += 1
             session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
+            if session.pending_slot == "pickup_choice":
+                choices = session.pending_choices or LANDMARKS[:2]
+                cleaned = nlu.normalize_indic(text).lower().strip(" \t\r\n.,!?।")
+                exact_matches = [
+                    (idx, lm)
+                    for idx, lm in enumerate(choices)
+                    if cleaned and (cleaned == lm.name.lower() or any(a == cleaned for a in lm.aliases))
+                ]
+                if len(exact_matches) == 1:
+                    idx, lm = exact_matches[0]
+                    session.pending_choices = choices
+                    session.pending_slot = "pickup_choice"
+                    return self._reply_turn(
+                        T.ride_obscured_pickup_choice_hint(lm.name, idx + 1, lang),
+                        session,
+                    )
+                session.pending_choices = choices
+                session.pending_slot = "pickup_choice"
+                return self._reply_turn(T.ride_offer_landmarks([lm.name for lm in choices], lang), session)
             if session.obscured_pickup_count == 1:
                 reply = T.ride_obscured_retry(lang)
             else:

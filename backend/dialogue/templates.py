@@ -147,6 +147,18 @@ def ride_offer_landmarks(landmarks: list[str], lang: str) -> str:
     return f"In mein se kaunsa landmark paas hai?\n{opts}"
 
 
+def ride_obscured_pickup_choice_hint(landmark_name: str, option_num: int, lang: str) -> str:
+    """When pickup choices are active and noisy/low-conf speech matches one offered landmark."""
+    if lang == "ta":
+        num_word = {1: "ஒன்று", 2: "இரண்டு", 3: "மூன்று"}.get(option_num, str(option_num))
+        return f"ஒருவேளை {landmark_name} கேட்டேனா. {num_word} சொல்லுங்கள் அல்லது {option_num} அழுத்துங்கள்."
+    if lang == "mr":
+        num_word = {1: "एक", 2: "दोन", 3: "तीन"}.get(option_num, str(option_num))
+        return f"कदाचित {landmark_name} ऐकले का. {num_word} बोला किंवा {option_num} दाबा."
+    num_word = {1: "One", 2: "Two", 3: "Three"}.get(option_num, str(option_num))
+    return f"Shayad maine {landmark_name} suna. {num_word} boliye ya {option_num} dabaiye."
+
+
 def ride_out_of_area(lang: str, asking_for: str = "pickup") -> str:
     """Honest Indirapuram boundary reply when caller names an unsupported city/route."""
     if lang == "ta":
