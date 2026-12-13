@@ -4,6 +4,7 @@ Implements all SPEC §2–4 rules + Round 3 declarative workflow packs & Marathi
 No external API calls. All core data from fixtures.json & packs/*.json.
 """
 from __future__ import annotations
+import re
 import uuid
 import time
 from typing import Optional
@@ -129,7 +130,8 @@ class DialogueEngine:
             session.silence_timeout_count = 0
 
         src = (input_source or "voice").strip().lower()
-        if src in ("keypad", "dtmf"):
+        is_valid_digital_menu_input = bool(re.fullmatch(r"[0-9#*]{1,2}", (text or "").strip()))
+        if src in ("keypad", "dtmf") and is_valid_digital_menu_input:
             confidence = 1.0
             is_obscured = False
         elif confidence is None:
@@ -390,6 +392,9 @@ class DialogueEngine:
         session.ride_priority = None
         session.last_recommended_provider = ""
         session.last_recommended_type = None
+        session.excluded_providers = []
+        session.pending_recommendation = None
+        session.pending_budget_conflict = None
         session.ride_provider = ""
         session.provider_quotes = []
         session.booking_committed = False
@@ -491,6 +496,8 @@ class DialogueEngine:
 
         if slot in ("vehicle", "provider"):
             options = session.ride_options
+            if idx < 0 or idx >= len(options):
+                return self._ride_offer_vehicles(session)
             return self._select_quote(session, options[idx])
 
         return self._reply_turn(self._reprompt_current_step(session), session)
@@ -506,7 +513,13 @@ class DialogueEngine:
             return None
         if nlu.is_affirmative(text) and not nlu.is_wait_or_deferral(text):
             return self._apply_menu_choice(session, slot, idx)
-        if nlu.is_negative(text) or nlu.is_none_of_these(text):
+        is_pure_reject = (
+            (nlu.is_negative(text) or nlu.is_none_of_these(text))
+            and not (nlu.is_correction(text) and any(nlu.extract_correction_parts(text)))
+            and not nlu.parse_vehicle_preference(text)
+            and not nlu.parse_slot_change_request(text)
+        )
+        if is_pure_reject:
             session.tentative_choice = None
             return self._reply_turn(self._menu_prompt_for_slot(session, slot), session)
         session.tentative_choice = None
@@ -525,20 +538,24 @@ class DialogueEngine:
     ) -> TurnResult:
         lang = session.language
         idx = nlu.parse_numbered_choice(text, labels)
-        retries = session.choice_retry_counts.get(slot, 0) + 1
-        session.choice_retry_counts[slot] = retries
-
-        if idx is not None and not is_obscured and confidence < 0.7 and retries == 1:
-            session.tentative_choice = {"slot": slot, "index": idx, "label": labels[idx]}
-            return self._reply_turn(
-                T.tentative_choice_confirm(labels[idx], lang),
-                session,
-                guardrail={
-                    "kind": "low_conf_retry",
-                    "label": "Tentative Choice Clarification",
-                    "detail": f"Low-confidence choice {idx + 1} ({labels[idx]}) — awaiting explicit confirmation",
-                },
-            )
+        if is_obscured:
+            session.choice_retry_counts[slot] = session.choice_retry_counts.get(slot, 0) + 1
+        else:
+            tentative_key = f"{slot}:tentative"
+            tent_tries = session.choice_retry_counts.get(tentative_key, 0) + 1
+            session.choice_retry_counts[tentative_key] = tent_tries
+            if idx is not None and confidence < 0.7 and tent_tries == 1:
+                session.tentative_choice = {"slot": slot, "index": idx, "label": labels[idx]}
+                return self._reply_turn(
+                    T.tentative_choice_confirm(labels[idx], lang),
+                    session,
+                    guardrail={
+                        "kind": "low_conf_retry",
+                        "label": "Tentative Choice Clarification",
+                        "detail": f"Low-confidence choice {idx + 1} ({labels[idx]}) — awaiting explicit confirmation",
+                    },
+                )
+            session.choice_retry_counts[slot] = session.choice_retry_counts.get(slot, 0) + 1
 
         return self._reply_turn(
             T.choice_keypad_recovery(labels, lang),
@@ -639,6 +656,7 @@ class DialogueEngine:
                 ride_priority=dropped_session.get("ride_priority"),
                 last_recommended_provider=dropped_session.get("last_recommended_provider", ""),
                 last_recommended_type=dropped_session.get("last_recommended_type"),
+                excluded_providers=list(dropped_session.get("excluded_providers", []) or []),
                 ride_provider=dropped_session.get("ride_provider", ""),
                 provider_quotes=[RideOption(**q) for q in dropped_session.get("provider_quotes", [])],
                 booking_committed=dropped_session.get("booking_committed", False),
@@ -756,6 +774,13 @@ class DialogueEngine:
             choice_idx = nlu.parse_numbered_choice(text, ["ride", "food", "paperwork"])
             if choice_idx is not None:
                 return self._apply_menu_choice(session, "service", choice_idx)
+            if nlu.is_affirmative(text) and not session.tentative_choice:
+                if session.pending_slot == "service" and session.pending_choices:
+                    return self._reply_turn(
+                        T.confidence_retry_choices(T.service_choice_labels(lang), lang),
+                        session,
+                    )
+                return self._reply_turn(T.ask_service(lang), session)
 
         return self._route_intent(session, text, confidence)
 
@@ -1198,6 +1223,8 @@ class DialogueEngine:
         if not slot_req:
             return None
         session.booking_committed = False
+        session.pending_recommendation = None
+        session.pending_budget_conflict = None
         session.pending_slot = None
         session.pending_choices = []
         if slot_req == "pickup":
@@ -1776,10 +1803,21 @@ class DialogueEngine:
 
     @staticmethod
     def _ride_menu(session: DialogueSession) -> str:
+        options = session.ride_options
+        if not options:
+            msg, _ = comparison.recommend_from_preferences(
+                session.provider_quotes or RIDES,
+                session.language,
+                max_budget=session.max_budget,
+                priority=session.ride_priority,
+                preferred_vehicle=session.preferred_vehicle,
+                excluded_providers=session.excluded_providers,
+            )
+            return msg
         menu_txt = (
-            comparison.provider_menu(session.provider_quotes, session.language)
+            comparison.provider_menu(options, session.language)
             if session.provider_quotes
-            else T.ride_quote_options(RIDES, session.language)
+            else T.ride_quote_options(options, session.language)
         )
         if session.preferred_vehicle and not session.ride_type:
             note = T.ride_vehicle_preference_note(session.preferred_vehicle, session.language)
@@ -1801,32 +1839,162 @@ class DialogueEngine:
         session.sub_step = "select_vehicle"
         session.ride_type = None
         session.ride_provider = ""
-        if session.max_budget is not None or session.ride_priority is not None:
+        session.pending_recommendation = None
+        session.pending_budget_conflict = None
+        if session.max_budget is not None or session.ride_priority is not None or session.excluded_providers:
             quotes = session.provider_quotes or demo_ride_quotes()
             if quotes:
                 session.provider_quotes = quotes
             reply, rec = comparison.recommend_from_preferences(
-                session.ride_options,
+                session.provider_quotes or RIDES,
                 session.language,
                 max_budget=session.max_budget,
                 priority=session.ride_priority,
                 preferred_vehicle=session.preferred_vehicle,
+                excluded_providers=session.excluded_providers,
                 previous_provider=session.last_recommended_provider,
             )
             session.last_recommended_provider = rec.provider if rec else ""
             session.last_recommended_type = rec.type if rec else None
+            if rec and session.ride_priority in ("cheapest", "fastest"):
+                session.pending_recommendation = {
+                    "provider": rec.provider,
+                    "type": rec.type,
+                    "fare": rec.fare,
+                }
             return self._reply_turn(reply, session)
         return self._reply_turn(self._ride_menu(session), session)
 
+    def _ask_budget_conflict(self, session: DialogueSession, candidate: RideOption) -> TurnResult:
+        lang = session.language
+        lbl = comparison.label(candidate, lang) if candidate.provider else candidate.type.capitalize()
+        session.pending_budget_conflict = {
+            "target_fare": candidate.fare,
+            "preferred_vehicle": candidate.type,
+            "provider": candidate.provider,
+        }
+        session.pending_recommendation = None
+        if lang == "ta":
+            msg = f"{lbl} ₹{candidate.fare}. உங்கள் பட்ஜெட் ₹{session.max_budget}. பட்ஜெட்டை மாற்றவா?"
+        elif lang == "mr":
+            msg = f"{lbl} ₹{candidate.fare} ची आहे. तुमचे बजेट ₹{session.max_budget} आहे.\nबजेट बदलायचे का?"
+        elif lang == "hi":
+            msg = f"{lbl} ₹{candidate.fare} की है। आपका बजट ₹{session.max_budget} है।\nक्या आप बजट बदलना चाहेंगे?"
+        else:
+            msg = f"{lbl} ₹{candidate.fare} ki hai. Aapka budget ₹{session.max_budget} hai.\nKya aap budget badalna chahenge?"
+        return self._reply_turn(
+            msg,
+            session,
+            guardrail={
+                "kind": "fare_comparison",
+                "label": "Budget Conflict Guard",
+                "detail": f"Blocked over-budget option (₹{candidate.fare} > ₹{session.max_budget}) — 0 bookings created",
+            },
+        )
+
     def _select_quote(self, session: DialogueSession, ride: RideOption) -> TurnResult:
+        if session.max_budget is not None and ride.fare > session.max_budget:
+            return self._ask_budget_conflict(session, ride)
+        if ride.provider and ride.provider.lower() in {p.lower() for p in session.excluded_providers}:
+            return self._ride_offer_vehicles(session)
+        session.pending_recommendation = None
+        session.pending_budget_conflict = None
         session.ride_type = ride.type
-        session.preferred_vehicle = ride.type
         session.ride_provider = ride.provider
         return self._ride_read_back(session)
 
     def _handle_ride_options(self, session: DialogueSession, text: str) -> Optional[TurnResult]:
         """Shared menu commands at selection and read-back. None of these can commit."""
         lang = session.language
+        if nlu.is_wait_or_deferral(text):
+            return self._reply_turn(
+                T.ride_wait_pending(lang),
+                session,
+                remember_reply=False,
+                guardrail={
+                    "kind": "consent_blocked",
+                    "label": "Booking Paused Safely",
+                    "detail": "Wait/deferral detected — nothing selected or booked",
+                },
+            )
+
+        inventory = session.provider_quotes or demo_ride_quotes() or RIDES
+        options = session.ride_options
+
+        # Handle explicit budget conflict confirmation ("Kya aap budget badalna chahenge?")
+        if session.pending_budget_conflict:
+            conflict = session.pending_budget_conflict
+            if nlu.is_affirmative(text):
+                session.pending_budget_conflict = None
+                session.max_budget = max(session.max_budget or 0, int(conflict["target_fare"]))
+                if conflict.get("preferred_vehicle"):
+                    session.preferred_vehicle = conflict["preferred_vehicle"]
+                prov = conflict.get("provider")
+                match = next((q for q in session.ride_options if prov and q.provider == prov), None)
+                if match:
+                    return self._select_quote(session, match)
+                return self._ride_offer_vehicles(session)
+            if nlu.is_negative(text):
+                session.pending_budget_conflict = None
+                return self._ride_offer_vehicles(session)
+            session.pending_budget_conflict = None
+
+        # P0.4: Resolve provider negation & replacement BEFORE positive provider matching
+        negated_providers, rhs_clean = comparison.detect_provider_negation(text, inventory)
+        if negated_providers:
+            existing_excl = {p.lower() for p in session.excluded_providers}
+            for p in negated_providers:
+                if p.lower() not in existing_excl:
+                    session.excluded_providers.append(p)
+                    existing_excl.add(p.lower())
+            session.pending_recommendation = None
+            if session.ride_provider and session.ride_provider.lower() in existing_excl:
+                session.ride_type = None
+                session.ride_provider = ""
+            if not session.provider_quotes and inventory:
+                session.provider_quotes = list(inventory)
+            if rhs_clean:
+                veh_rep = nlu.parse_vehicle_preference(rhs_clean)
+                if veh_rep:
+                    session.preferred_vehicle = veh_rep
+                    elig = session.ride_options
+                    if len(elig) == 1:
+                        return self._select_quote(session, elig[0])
+                    if not elig and session.max_budget is not None:
+                        inv_veh = [q for q in inventory if q.type == veh_rep and q.provider.lower() not in existing_excl]
+                        if inv_veh:
+                            return self._ask_budget_conflict(session, min(inv_veh, key=lambda q: q.fare))
+                    return self._ride_offer_vehicles(session)
+                idx_rep = comparison.numbered_choice(rhs_clean, options)
+                if idx_rep is not None:
+                    chosen = options[idx_rep]
+                    if chosen.provider.lower() not in existing_excl:
+                        return self._select_quote(session, chosen)
+                prov_rep = comparison.match_provider_choice(rhs_clean, [q for q in inventory if q.provider.lower() not in existing_excl])
+                if len(prov_rep) == 1:
+                    return self._select_quote(session, prov_rep[0])
+            return self._ride_offer_vehicles(session)
+
+        # P0.1: Explicit acceptance or rejection of a pending recommendation (never auto-commits)
+        if session.sub_step == "select_vehicle" and session.pending_recommendation:
+            rec_info = session.pending_recommendation
+            if nlu.is_affirmative(text):
+                session.pending_recommendation = None
+                rec_opt = next(
+                    (
+                        q for q in options
+                        if q.provider == rec_info.get("provider") and q.type == rec_info.get("type")
+                    ),
+                    None,
+                )
+                if rec_opt:
+                    return self._select_quote(session, rec_opt)
+                return self._ride_offer_vehicles(session)
+            if nlu.is_negative(text) and not comparison.extract_session_preferences(text):
+                session.pending_recommendation = None
+                session.ride_priority = None
+                return self._ride_offer_vehicles(session)
+
         if comparison.wants_providers(text):
             quotes = session.provider_quotes or demo_ride_quotes()
             if quotes:
@@ -1834,7 +2002,6 @@ class DialogueEngine:
                 return self._ride_offer_vehicles(session)
             return self._reply_turn(comparison.unavailable(lang) + "\n" + self._reprompt_current_step(session), session)
 
-        options = session.ride_options
         index = comparison.numbered_choice(text, options)
         if index is not None:
             return self._select_quote(session, options[index])
@@ -1852,17 +2019,25 @@ class DialogueEngine:
             if rec_opt:
                 return self._select_quote(session, rec_opt)
 
-        # Named provider selection (e.g. 'Theek hai, Savera wala')
+        # Named provider selection (e.g. 'Theek hai, Savera wala') — eligible only, or budget conflict
         provider_pool = session.provider_quotes or demo_ride_quotes()
         named_providers = comparison._named(text, provider_pool) if provider_pool else []
         if len(named_providers) == 1 and "?" not in text and "？" not in text and not (set(words.split()) & comparison._PRICE) and not (set(words.split()) & comparison._DIFF):
             if not session.provider_quotes and provider_pool:
                 session.provider_quotes = provider_pool
-            return self._select_quote(session, named_providers[0])
+            target = named_providers[0]
+            if target.provider.lower() in {p.lower() for p in session.excluded_providers}:
+                return self._ride_offer_vehicles(session)
+            if session.max_budget is not None and target.fare > session.max_budget:
+                return self._ask_budget_conflict(session, target)
+            return self._select_quote(session, target)
 
         # Preference updates ('Mere paas sirf sau rupaye hain', 'Lekin mujhe jaldi jaana hai', 'Nahi, paise bachane hain')
-        prefs = comparison.extract_session_preferences(text)
+        # Questions ('Car under ₹100?') are answered read-only by comparison.answer below.
+        prefs = comparison.extract_session_preferences(text) if ("?" not in text and "？" not in text) else {}
         if prefs:
+            session.pending_recommendation = None
+            session.pending_budget_conflict = None
             if "max_budget" in prefs:
                 session.max_budget = prefs["max_budget"]
             if "priority" in prefs:
@@ -1876,17 +2051,23 @@ class DialogueEngine:
                 dq = demo_ride_quotes()
                 if dq:
                     session.provider_quotes = dq
-            options = session.ride_options
             reply, rec = comparison.recommend_from_preferences(
-                options,
+                session.provider_quotes or RIDES,
                 lang,
                 max_budget=session.max_budget,
                 priority=session.ride_priority,
                 preferred_vehicle=session.preferred_vehicle,
+                excluded_providers=session.excluded_providers,
                 previous_provider=session.last_recommended_provider,
             )
             session.last_recommended_provider = rec.provider if rec else ""
             session.last_recommended_type = rec.type if rec else None
+            if rec and session.ride_priority in ("cheapest", "fastest"):
+                session.pending_recommendation = {
+                    "provider": rec.provider,
+                    "type": rec.type,
+                    "fare": rec.fare,
+                }
             session.sub_step = "select_vehicle"
             session.ride_type = None
             session.ride_provider = ""
@@ -1900,9 +2081,19 @@ class DialogueEngine:
                 },
             )
 
+        # Unaffordable explicit vehicle request when max_budget is active (e.g. "Car chahiye" with ₹100 budget)
+        veh_req = nlu.parse_vehicle_preference(text)
+        if veh_req and session.max_budget is not None and "?" not in text and "？" not in text:
+            elig_veh = [q for q in options if q.type == veh_req]
+            if not elig_veh:
+                inv_veh = [q for q in inventory if q.type == veh_req and q.provider.lower() not in {p.lower() for p in session.excluded_providers}]
+                if inv_veh:
+                    session.preferred_vehicle = veh_req
+                    return self._ask_budget_conflict(session, min(inv_veh, key=lambda q: q.fare))
+
         answer = comparison.answer(
             text,
-            options,
+            session.provider_quotes or RIDES,
             lang,
             max_budget=session.max_budget,
             priority=session.ride_priority,
@@ -1966,8 +2157,14 @@ class DialogueEngine:
         if ride:
             return self._select_quote(session, ride)
         session.slot_retry_counts["ride_type"] = session.slot_retry_counts.get("ride_type", 0) + 1
+        if not session.ride_options:
+            return self._reply_turn(self._ride_menu(session), session)
         if session.slot_retry_counts["ride_type"] >= 2:
-            reply = T.confidence_retry_choices([r.type.capitalize() for r in RIDES], session.language)
+            labels = [
+                f"{r.provider} {r.type.capitalize()}" if session.provider_quotes else r.type.capitalize()
+                for r in session.ride_options
+            ]
+            reply = T.confidence_retry_choices(labels, session.language)
         else:
             reply = self._ride_menu(session)
         return self._reply_turn(reply, session)
@@ -2023,6 +2220,8 @@ class DialogueEngine:
             return result
 
         if nlu.is_ride_confirm_approval(text):
+            if ride not in session.ride_options:
+                return self._ride_offer_vehicles(session)
             if session.booking_committed:
                 return self._reply_turn(T.already_booked(lang), session)
             session.booking_committed = True

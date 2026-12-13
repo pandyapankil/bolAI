@@ -262,6 +262,7 @@ def save_dropped_session(session, ttl_seconds: float = 1800.0) -> None:
         "ride_priority": getattr(session, "ride_priority", None),
         "last_recommended_provider": getattr(session, "last_recommended_provider", ""),
         "last_recommended_type": getattr(session, "last_recommended_type", None),
+        "excluded_providers": getattr(session, "excluded_providers", []),
         "ride_provider": session.ride_provider,
         "provider_quotes": [asdict(q) for q in session.provider_quotes],
         "restaurant": session.restaurant,

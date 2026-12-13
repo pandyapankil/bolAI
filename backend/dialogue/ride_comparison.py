@@ -141,6 +141,64 @@ def _rank(quotes: list[RideOption], cheap: bool) -> RideOption:
     return min(quotes, key=lambda q: (q.fare, q.eta_minutes) if cheap else (q.eta_minutes, q.fare))
 
 
+def eligible_quotes(
+    quotes: list[RideOption],
+    *,
+    max_budget: int | None = None,
+    preferred_vehicle: str | None = None,
+    excluded_providers: list[str] | None = None,
+) -> list[RideOption]:
+    """Single authoritative eligibility filter. Never falls back to ineligible quotes."""
+    excluded = {p.strip().lower() for p in (excluded_providers or []) if p and p.strip()}
+    pool = [q for q in quotes if q.fare is not None]
+    if excluded:
+        pool = [q for q in pool if not (q.provider and q.provider.lower() in excluded)]
+    if preferred_vehicle:
+        pool = [q for q in pool if q.type == preferred_vehicle]
+    if max_budget is not None:
+        pool = [q for q in pool if q.fare <= max_budget]
+    return pool
+
+
+def detect_provider_negation(text: str, quotes: list[RideOption]) -> tuple[list[str], str]:
+    """
+    Detect negated provider names (e.g. 'Raahi nahi chahiye', 'Raahi mat book karo',
+    'Raahi nahi, Savera chahiye', 'Raahi nahi car chahiye').
+    Returns (excluded_provider_names, remaining_positive_text).
+    """
+    words = _words(text)
+    neg_markers = ("nahi", "na", "mat", "नहीं", "मत", "வேண்டாம்", "नको", "dont", "don't", "not", "no")
+    if not any(re.search(rf"(?<!\w){re.escape(m)}(?!\w)", words) for m in neg_markers):
+        return [], ""
+
+    providers = [q.provider for q in quotes if q.provider]
+    if not providers:
+        return [], ""
+
+    # Split on negation keyword to inspect negated left-hand side vs positive right-hand side
+    neg_re = re.compile(r"\b(?:nahi|na|mat|नहीं|मत|வேண்டாம்|नको|dont|don't|not|no)\b", re.IGNORECASE)
+    parts = neg_re.split(words, maxsplit=1)
+    if len(parts) < 2:
+        return [], ""
+    lhs, rhs = parts[0].strip(), parts[1].strip()
+
+    # Check if a provider is negated on the left-hand side (e.g. "raahi nahi ...")
+    lhs_tokens = set(lhs.split())
+    negated = [p for p in providers if p.lower() in lhs_tokens]
+
+    # Also handle "no raahi" / "mat book karo raahi" where provider appears on RHS right after neg marker
+    if not negated:
+        rhs_tokens = set(rhs.split())
+        if any(m in words.split() for m in ("mat", "मत", "dont", "don't", "नको", "வேண்டாம்", "nahi")):
+            negated = [p for p in providers if p.lower() in rhs_tokens]
+            if negated and not any(w in rhs_tokens for w in ("car", "auto", "cab", "rickshaw", "doosra", "dusra", "second", "other") if w not in [p.lower() for p in negated]):
+                rhs = ""
+
+    # Strip filler words from rhs so replacement is clean (e.g. "chahiye", "book karo")
+    rhs_clean = re.sub(r"^(?:chahiye|book karo|karo|lena hai|चाहिए|बुक करो)[,\s]*", "", rhs).strip()
+    return list(dict.fromkeys(negated)), rhs_clean
+
+
 def recommend_from_preferences(
     quotes: list[RideOption],
     lang: str,
@@ -148,27 +206,28 @@ def recommend_from_preferences(
     max_budget: int | None = None,
     priority: str | None = None,
     preferred_vehicle: str | None = None,
+    excluded_providers: list[str] | None = None,
     previous_provider: str = '',
 ) -> tuple[str, RideOption | None]:
     """
     Deterministic quote filtering & ranking:
-    1. Filter unavailable quotes (fare is None).
+    1. Filter unavailable quotes (fare is None) and excluded providers.
     2. Apply mandatory vehicle constraints if present.
     3. Apply maximum budget without ever silently recommending over-budget options.
     4. Rank by caller priority ('fastest' vs 'cheapest') or list matching choices.
     Returns (reply_text, recommended_quote_or_none).
     """
-    valid = [q for q in quotes if q.fare is not None]
+    valid = eligible_quotes(quotes, excluded_providers=excluded_providers)
     if not valid:
         return unavailable(lang), None
 
     # Check mandatory vehicle constraint first
-    veh_filtered = [q for q in valid if q.type == preferred_vehicle] if preferred_vehicle else valid
+    veh_filtered = eligible_quotes(valid, preferred_vehicle=preferred_vehicle) if preferred_vehicle else valid
     if preferred_vehicle and not veh_filtered:
         return _say(lang, f'Abhi koi {preferred_vehicle} uplabdh nahi hai.', f'{preferred_vehicle} இல்லை.', f'{preferred_vehicle} उपलब्ध नाही.'), None
 
     if max_budget is not None:
-        affordable = [q for q in veh_filtered if q.fare <= max_budget]
+        affordable = eligible_quotes(veh_filtered, max_budget=max_budget)
         if not affordable:
             cheapest_overall = _rank(valid, True)
             if preferred_vehicle:

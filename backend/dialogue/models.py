@@ -41,6 +41,9 @@ class DialogueSession:
     ride_priority: Optional[str] = None      # "cheapest" | "fastest" | None
     last_recommended_provider: str = ""
     last_recommended_type: Optional[str] = None
+    excluded_providers: list[str] = field(default_factory=list)
+    pending_recommendation: Optional[dict] = None
+    pending_budget_conflict: Optional[dict] = None
     # Preserve the exact menu and DTMF numbering on redial, not just the vehicle type.
     provider_quotes: list[RideOption] = field(default_factory=list)
     ride_provider: str = ""
@@ -101,7 +104,14 @@ class DialogueSession:
 
     @property
     def ride_options(self) -> list[RideOption]:
-        return self.provider_quotes or RIDES
+        from backend.dialogue.ride_comparison import eligible_quotes
+        inventory = self.provider_quotes or RIDES
+        return eligible_quotes(
+            inventory,
+            max_budget=self.max_budget,
+            preferred_vehicle=self.preferred_vehicle,
+            excluded_providers=self.excluded_providers,
+        )
 
     def selected_ride(self) -> Optional[RideOption]:
         return next((q for q in self.ride_options
@@ -142,6 +152,8 @@ class DialogueSession:
             "preferred_vehicle": self.preferred_vehicle,
             "max_budget": self.max_budget,
             "ride_priority": self.ride_priority,
+            "excluded_providers": list(self.excluded_providers),
+            "pending_recommendation": self.pending_recommendation,
             "ride_provider": self.ride_provider,
             "ride_options": [asdict(q) for q in self.ride_options]
             if self.state == DialogueState.RIDE_FLOW and self.sub_step in ("select_vehicle", "confirm_booking") else [],

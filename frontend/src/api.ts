@@ -32,6 +32,7 @@ export interface SessionState {
   preferred_vehicle?: string | null
   max_budget?: number | null
   ride_priority?: string | null
+  excluded_providers?: string[]
   ride_provider: string
   ride_options: Array<{ provider: string; type: 'auto' | 'car'; fare: number; eta_minutes: number }>
   booking_committed: boolean

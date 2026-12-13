@@ -1688,7 +1688,7 @@ export default function App() {
                     ))
                   })()}
                 </div>
-                <RideFares session={session} onSay={sendTurnText} />
+                <RideFares session={session} onSay={(words, src) => sendTurnText(words, 1.0, false, undefined, src ?? 'keypad')} />
               </div>
             ) : (
               <div style={{ color: C.muted, fontSize: 12 }}>No active call. Select a caller and click "Start / Redial" — or try speaking Hindi, Hinglish, Tamil, or Marathi directly.</div>
