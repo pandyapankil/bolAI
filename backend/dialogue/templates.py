@@ -24,7 +24,7 @@ def greeting_known(name: str, lang: str) -> str:
         if lang == "mr":
             return f"Namaste! வணக்கம்! {name} जी, मी कशी मदत करू?"
         if lang == "hinglish":
-            return f"Namaste! வணக்கம்! {name} bhai, kya help chahiye?"
+            return f"Namaste! {name} bhai, kya help chahiye?"
         return f"Namaste! வணக்கம்! {name} ji, kaise madad karun aapki?"
     if lang == "ta":
         return f"வணக்கம்! {name} அவர்களே, நான் எப்படி உதவலாம்?"
@@ -42,7 +42,7 @@ def greeting_unknown(lang: str) -> str:
         if lang == "mr":
             return "Namaste! வணக்கம்! तुमचे नाव काय आहे?"
         if lang == "hinglish":
-            return "Namaste! வணக்கம்! Aapka naam kya hai?"
+            return "Namaste! Aapka naam kya hai?"
         return "Namaste! வணக்கம்! Aapka naam kya hai, ji?"
     if lang == "ta":
         return "வணக்கம்! உங்கள் பெயர் என்ன?"

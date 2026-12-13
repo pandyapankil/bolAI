@@ -76,13 +76,15 @@ def test_hindi_uses_aap():
 
 def test_all_greetings_have_namaste_vanakkam(monkeypatch):
     import re
-    for lang in ("hi", "hinglish", "ta"):
+    ta_re = re.compile(r"[\u0B80-\u0BFF]")
+    for lang in ("hi", "ta"):
         assert T.greeting_known("Test", lang).startswith("Namaste! வணக்கம்!")
         assert T.greeting_unknown(lang).startswith("Namaste! வணக்கம்!")
+    assert T.greeting_known("Test", "hinglish").startswith("Namaste!") and not ta_re.search(T.greeting_known("Test", "hinglish"))
+    assert T.greeting_unknown("hinglish").startswith("Namaste!") and not ta_re.search(T.greeting_unknown("hinglish"))
 
     # Non-strict mode keeps greetings monolingual per caller language
     monkeypatch.setattr(T.config, "SPEC_STRICT_GREETING", False)
-    ta_re = re.compile(r"[\u0B80-\u0BFF]")
     for lang in ("hi", "hinglish"):
         assert "Namaste!" in T.greeting_known("Test", lang)
         assert not ta_re.search(T.greeting_known("Test", lang))
@@ -736,7 +738,7 @@ def test_vishal_unclear_first_turn_clarifies_and_successful_ride_ends_call():
 
     # 1. Unclear first turn from Vishal -> stays at service selection, NO helpline
     session, greeting, _ = sm.get_or_start_session("+919810000003")
-    assert greeting.startswith("Namaste! வணக்கம்!")
+    assert greeting.startswith("Namaste!") and "வணக்கம்!" not in greeting
     assert session.language == "hinglish"
 
     r_blur1 = sm.process_turn(session.session_id, "...", confidence=0.0, is_obscured=True)

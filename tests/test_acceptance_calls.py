@@ -169,7 +169,8 @@ def test_call_3():
     t0 = time.time()
     session, greeting = start(engine, VISHAL_PHONE)
 
-    step(name, "opening_greeting", assert_contains, greeting, "Namaste! வணக்கம்!", label="greeting")
+    step(name, "opening_greeting", assert_contains, greeting, "Namaste!", label="greeting")
+    step(name, "no_tamil_in_hinglish_greeting", lambda: "வணக்கம்" not in greeting)
     step(name, "greet_by_name", assert_contains, greeting, "Vishal", label="greeting name")
     step(name, "language_hinglish", lambda: session.language == "hinglish")
 
