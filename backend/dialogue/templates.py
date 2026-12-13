@@ -898,3 +898,13 @@ def ride_none_of_these_rejected(lang: str) -> str:
     if lang == "hinglish":
         return "Yeh jagah demo list mein nahi hai. Ride book nahi hui.\nDoosra landmark ya cancel bolein."
     return "Yeh jagah demo list mein nahi hai. Ride book nahi hui.\nDoosra landmark ya cancel bolein."
+
+
+def ride_wait_pending(lang: str) -> str:
+    if lang == "ta":
+        return "சரி, காத்திருக்கிறேன். தயாரானதும் ஆம் அல்லது ரத்து என்று சொல்லுங்கள்."
+    if lang == "mr":
+        return "ठीक आहे, मी थांबते. तयार झाल्यावर होय किंवा रद्द सांगा."
+    if lang == "hinglish":
+        return "Theek hai, main rukti hoon. Taiyaar ho toh haan ya cancel bolein."
+    return "Theek hai, main rukti hoon. Taiyaar hone par haan ya cancel bolein."

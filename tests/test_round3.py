@@ -677,5 +677,100 @@ def test_new_recovery_templates_within_15_words():
             T.coverage_reply(lang),
             T.ride_unknown_place_choices(["Sai Baba Mandir", "Sharma ji ki Dukaan", "Rajiv Chowk Metro"], lang),
             T.ride_none_of_these_rejected(lang),
+            T.ride_wait_pending(lang),
         ):
             assert assert_sentences_ok(txt), f"[{lang}] Exceeded 15 words: {validate_sentences(txt)}"
+
+
+def test_ride_confirm_wait_deferral_precedence_isolated_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "ride_wait_deferral.db"))
+    db.init_db()
+    db.reset_demo_data()
+    sm._active_sessions.clear()
+    sm._silence_timers.clear()
+
+    def _start_at_ride_readback():
+        _, _, st = _json_req("POST", "/api/sim/start", {"phone": "+919810000003"})
+        sid = st["session_id"]
+        _, _, r = _json_req(
+            "POST",
+            "/api/sim/turn",
+            {"session_id": sid, "text": "Mandir se Railway Station auto book karo", "confidence": 0.98},
+        )
+        assert r["session"]["sub_step"] == "confirm_booking"
+        assert r["receipt"] is None
+        return sid, r["reply"]
+
+    # 1. All 3 explicit wait/deferral phrases override affirmative words, keep route/fare pending, 0 receipts
+    for phrase in ("Haan, ruko", "Okay, wait", "Theek hai baad mein"):
+        db.reset_demo_data()
+        sm._active_sessions.clear()
+        sid, readback_reply = _start_at_ride_readback()
+
+        _, _, r_wait = _json_req(
+            "POST",
+            "/api/sim/turn",
+            {"session_id": sid, "text": phrase, "confidence": 0.98},
+        )
+        assert r_wait["receipt"] is None, f"{phrase!r} created a receipt"
+        assert r_wait["call_ended"] is False
+        assert r_wait["session"]["state"] == DialogueState.RIDE_FLOW.value
+        assert r_wait["session"]["sub_step"] == "confirm_booking"
+        assert r_wait["session"]["pickup"] == "Sai Baba Mandir"
+        assert r_wait["session"]["destination"] == "Railway Station"
+        assert r_wait["session"]["ride_type"] == "auto"
+        assert r_wait["session"]["booking_committed"] is False
+        assert r_wait["guardrail"] and r_wait["guardrail"]["kind"] == "consent_blocked"
+        assert len(db.get_receipts()) == 0
+
+        # 2. Repeat after pause still replays exact route/fare read-back with 0 receipts
+        _, _, r_rep = _json_req(
+            "POST",
+            "/api/sim/turn",
+            {"session_id": sid, "text": "repeat", "confidence": 0.98},
+        )
+        assert r_rep["reply"] == readback_reply
+        assert r_rep["guardrail"] and r_rep["guardrail"]["kind"] == "repeat_readonly"
+        assert r_rep["receipt"] is None
+        assert len(db.get_receipts()) == 0
+
+        # 3. Clear approval after pause books exactly once
+        _, _, r_ok = _json_req(
+            "POST",
+            "/api/sim/turn",
+            {"session_id": sid, "text": "Haan", "confidence": 0.98},
+        )
+        assert r_ok["session"]["booking_committed"] is True
+        assert r_ok["receipt"] is not None
+        assert r_ok["receipt"]["payload"]["pickup"] == "Sai Baba Mandir"
+        assert r_ok["receipt"]["payload"]["destination"] == "Railway Station"
+        assert len(db.get_receipts()) == 1
+
+    # 4. Repeated approval on completed ride remains idempotent (1 receipt total)
+    engine = DialogueEngine()
+    s_idem = engine.start_call("+919810000003").session
+    engine.process_turn(s_idem, "Mandir se Railway Station auto book karo", confidence=0.98)
+    r_pause = engine.process_turn(s_idem, "Haan, ruko", confidence=0.98)
+    assert r_pause.receipt is None and s_idem.sub_step == "confirm_booking"
+    r_approve1 = engine.process_turn(s_idem, "Haan", confidence=0.98)
+    assert r_approve1.receipt is not None and s_idem.booking_committed is True
+    r_approve2 = engine.process_turn(s_idem, "Haan", confidence=0.98)
+    assert r_approve2.receipt is None
+    assert r_approve2.guardrail and r_approve2.guardrail["kind"] == "idempotent_guard"
+
+    # 5. Cancellation after a wait/deferral abandons pending route with 0 receipts
+    db.reset_demo_data()
+    sm._active_sessions.clear()
+    sid_cancel, _ = _start_at_ride_readback()
+    _json_req("POST", "/api/sim/turn", {"session_id": sid_cancel, "text": "Okay, wait", "confidence": 0.98})
+    _, _, r_cancel = _json_req(
+        "POST",
+        "/api/sim/turn",
+        {"session_id": sid_cancel, "text": "I want to cancel my ride.", "confidence": 0.98},
+    )
+    assert r_cancel["receipt"] is None
+    assert r_cancel["session"]["active_flow"] is None
+    assert r_cancel["session"]["pickup"] is None
+    assert r_cancel["session"]["destination"] is None
+    assert r_cancel["session"]["state"] == DialogueState.GREETING.value
+    assert len(db.get_receipts()) == 0

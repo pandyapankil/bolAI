@@ -80,6 +80,24 @@ CANCEL_PHRASES = (
     "ரத்து செய்", "வேண்டாம் ரத்து",
 )
 
+DEFERRAL_TOKENS = {
+    "wait", "waiting", "hold", "pause", "defer", "postpone", "later",
+    "ruko", "rukiye", "rukna", "ruk", "thairo", "thehro", "thamo",
+    "रुको", "रुकिए", "ठहरो", "रुकना",
+    "थांबा", "थांब", "थांबवा", "नंतर",
+    "நில்லுங்கள்", "காத்திருங்கள்", "பிறகு",
+}
+
+DEFERRAL_PHRASES = (
+    "baad mein", "baad me", "thodi der", "ek minute", "ek second",
+    "hold on", "hang on", "wait a sec", "wait a second", "wait a minute",
+    "just a sec", "just a moment", "one moment", "one second", "one minute",
+    "later please", "call back later", "not yet", "abhi ruk",
+    "बाद में", "थोड़ी देर", "एक मिनट", "एक सेकंड", "अभी रुक",
+    "थोड्या वेळाने", "नंतर बुक", "एक मिनिट",
+    "பிறகு பார்க்கலாம்", "கொஞ்சம் இருங்கள்", "ஒரு நிமிடம்",
+)
+
 REPEAT_TOKENS = {
     "repeat", "pardon", "dobara", "dubara", "firse",
     "दोबारा", "दुबारा", "पुन्हा", "மீண்டும்", "மறுபடியும்",
@@ -353,6 +371,17 @@ def is_affirmative(text: str) -> bool:
 
 def is_negative(text: str) -> bool:
     return _has_negative(text)
+
+
+def is_wait_or_deferral(text: str) -> bool:
+    """True when caller asks to wait/pause/defer confirmation rather than approve or cancel."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return False
+    tokens = _tokenise(norm)
+    if tokens & DEFERRAL_TOKENS:
+        return True
+    return any(p in norm for p in DEFERRAL_PHRASES)
 
 
 def is_cancel_request(text: str) -> bool:

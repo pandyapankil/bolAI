@@ -1400,6 +1400,18 @@ class DialogueEngine:
                 },
             )
 
+        if nlu.is_wait_or_deferral(text):
+            return self._reply_turn(
+                T.ride_wait_pending(lang),
+                session,
+                remember_reply=False,
+                guardrail={
+                    "kind": "consent_blocked",
+                    "label": "Booking Paused Safely",
+                    "detail": "Wait/deferral detected — route & fare kept pending, 0 bookings created",
+                },
+            )
+
         if nlu.is_affirmative(text):
             if session.booking_committed:
                 return self._reply_turn(T.already_booked(lang), session)
