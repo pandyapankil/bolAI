@@ -36,6 +36,11 @@ class DialogueSession:
     pickup: Optional[str] = None
     destination: Optional[str] = None
     ride_type: Optional[str] = None   # "auto" | "car"
+    preferred_vehicle: Optional[str] = None  # remembered preference ("auto" | "car")
+    max_budget: Optional[int] = None
+    ride_priority: Optional[str] = None      # "cheapest" | "fastest" | None
+    last_recommended_provider: str = ""
+    last_recommended_type: Optional[str] = None
     # Preserve the exact menu and DTMF numbering on redial, not just the vehicle type.
     provider_quotes: list[RideOption] = field(default_factory=list)
     ride_provider: str = ""
@@ -62,8 +67,10 @@ class DialogueSession:
 
     # Recovery / retry
     slot_retry_counts: dict = field(default_factory=dict)   # slot -> count
+    choice_retry_counts: dict = field(default_factory=dict) # menu slot -> failed choice attempts
     obscured_pickup_count: int = 0
     last_pending_slot: Optional[str] = None
+    tentative_choice: Optional[dict] = None
 
     # Drop / resume
     resumed: bool = False
@@ -132,6 +139,9 @@ class DialogueSession:
             "pickup": self.pickup,
             "destination": self.destination,
             "ride_type": self.ride_type,
+            "preferred_vehicle": self.preferred_vehicle,
+            "max_budget": self.max_budget,
+            "ride_priority": self.ride_priority,
             "ride_provider": self.ride_provider,
             "ride_options": [asdict(q) for q in self.ride_options]
             if self.state == DialogueState.RIDE_FLOW and self.sub_step in ("select_vehicle", "confirm_booking") else [],

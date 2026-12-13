@@ -52,18 +52,38 @@ def unavailable(lang: str) -> str:
                 'கட்டணங்கள் கிடைக்கவில்லை. முந்தைய தேர்வுகள்:', 'दर मिळाले नाहीत. आधीचे पर्याय:')
 
 
-_CHEAP = {'cheap', 'cheaper', 'cheapest', 'sasta', 'sasti', 'saste', 'sastaa',
-          'सस्ता', 'सस्ती', 'सस्ते', 'स्वस्त', 'குறைவு', 'மலிவான', 'மலிவு'}
-_FAST = {'fastest', 'faster', 'soonest', 'sooner', 'first', 'quickest', 'jaldi', 'jaldiwala',
+_CHEAP = {'cheap', 'cheaper', 'cheapest', 'sasta', 'sasti', 'saste', 'sastaa', 'bachane', 'bachana',
+          'सस्ता', 'सस्ती', 'सस्ते', 'बचाने', 'स्वस्त', 'குறைவு', 'மலிவான', 'மலிவு'}
+_FAST = {'fastest', 'faster', 'soonest', 'sooner', 'first', 'quickest', 'jaldi', 'jaldiwala', 'urgent', 'pakadni',
          'जल्दी', 'लवकर', 'வேகமாக', 'சீக்கிரம்', 'விரைவாக'}
 _PRICE = {'cost', 'costs', 'fare', 'fares', 'price', 'prices', 'rate', 'rates', 'eta', 'expensive',
           'mehengi', 'mehenga', 'mahanga', 'mahenga', 'kitna', 'kitni', 'kitne', 'kiraya', 'bhada',
           'कितना', 'कितनी', 'किराया', 'महंगी', 'महंगा', 'किती', 'भाडे', 'எவ்வளவு', 'கட்டணம்'}
 _DIFF = {'difference', 'antar', 'farak', 'fark', 'फर्क', 'फ़र्क', 'अंतर', 'फरक', 'வித்தியாசம்'}
 
+_SPOKEN_NUM_MAP = (
+    (r'(?<!\S)(?:ek\s+hazaar|one\s+thousand|hazaar|एक\s+हज़ार)(?!\S)', '1000'),
+    (r'(?<!\S)(?:do\s+sau|two\s+hundred|दो\s+सौ|दोनशे)(?!\S)', '200'),
+    (r'(?<!\S)(?:teen\s+sau|three\s+hundred|तीन\s+सौ)(?!\S)', '300'),
+    (r'(?<!\S)(?:dedh\s+sau|डेढ़\s+सौ)(?!\S)', '150'),
+    (r'(?<!\S)(?:ek\s+sau|one\s+hundred|sau|एक\s+सौ|सौ|शंभर|நூறு)(?!\S)', '100'),
+    (r'(?<!\S)(?:nabbe|ninety|नब्बे)(?!\S)', '90'),
+    (r'(?<!\S)(?:assi|eighty|अस्सी)(?!\S)', '80'),
+    (r'(?<!\S)(?:sattar|seventy|सत्तर)(?!\S)', '70'),
+    (r'(?<!\S)(?:saath|sixty|साठ)(?!\S)', '60'),
+    (r'(?<!\S)(?:pachaas|pachas|fifty|पचास)(?!\S)', '50'),
+)
+
+
+def _normalize_spoken_numbers(text: str) -> str:
+    out = nlu.normalize_indic(text).lower()
+    for pattern, repl in _SPOKEN_NUM_MAP:
+        out = re.sub(pattern, repl, out)
+    return out
+
 
 def _budget(text: str) -> int | None:
-    normalized = re.sub(r'(?<!\S)(?:one hundred|ek sau|sau|सौ|शंभर|நூறு)(?!\S)', '100', text.lower())
+    normalized = _normalize_spoken_numbers(text)
     match = re.search(r'\d{1,6}', normalized)
     if not match or not re.search(r'₹|rs\b|rupee|rup[ai]|under|within|below|budget|andar|less than|up to|se kam|रुप|अंदर|बजट|आत|रूप|ரூபா|க்குள்', normalized):
         return None
@@ -71,8 +91,147 @@ def _budget(text: str) -> int | None:
     return limit - 1 if re.search(r'\b(under|below|less than|se kam)\b', normalized) else limit
 
 
+def extract_session_preferences(text: str) -> dict:
+    """
+    Extract persistent within-session constraints from declarative preference utterances
+    (ignoring pure questions ending with '?' or standalone bare numeric probes like '₹1').
+    Returns dict with optional keys: 'max_budget', 'priority', 'preferred_vehicle', 'excluded_vehicle'.
+    """
+    raw = nlu.normalize_indic(text).strip()
+    if not raw or '?' in raw or '？' in raw:
+        return {}
+    words = _words(raw)
+    tokens = set(words.split())
+    prefs: dict = {}
+
+    # Persist budget on explicit budget statements ('mere paas sirf 100 rupaye hain', 'budget 150 hai', 'sau rupaye ke andar')
+    budget_val = _budget(raw)
+    has_rupee_under = bool(re.search(r'(?:rupee|rup[ai]|रुप|ரூபா).*ke\s+andar|ke\s+andar\b', words))
+    is_budget_stmt = bool(
+        re.search(r'\b(mere paas|paas|budget|sirf|hain|hai|chahiye|बजट|पास|सिर्फ|हैं|है|चाहिए)\b', words)
+        or has_rupee_under
+        or any(k in raw.lower() for k in ('बजट', 'पास', 'सिर्फ', 'के अंदर', 'रुपये हैं', 'रुपए हैं'))
+    )
+    if budget_val is not None and is_budget_stmt:
+        prefs['max_budget'] = budget_val
+
+    if (
+        tokens & {'sasta', 'sabse sasta', 'bachane', 'bachana', 'cheapest', 'सस्ता', 'बचाने', 'स्वस्त'}
+        or any(p in words for p in ('paise bachane', 'paise bachana', 'sabse sasta', 'kam paise', 'save money', 'lowest fare'))
+    ):
+        prefs['priority'] = 'cheapest'
+    elif (
+        tokens & {'jaldi', 'urgent', 'fastest', 'quickest', 'pakadni', 'जल्दी', 'लवकर'}
+        or any(p in words for p in ('jaldi jaana', 'jaldi pahunchna', 'train pakadni', 'asap', 'in a hurry'))
+    ):
+        prefs['priority'] = 'fastest'
+
+    excl = nlu.parse_excluded_vehicle(raw)
+    if excl:
+        prefs['excluded_vehicle'] = excl
+        prefs['preferred_vehicle'] = 'auto' if excl == 'car' else 'car'
+    elif tokens & {'hi', 'only', 'sirf', 'ही', 'सिर्फ'}:
+        veh = nlu.parse_vehicle_preference(raw)
+        if veh:
+            prefs['preferred_vehicle'] = veh
+    return prefs
+
+
 def _rank(quotes: list[RideOption], cheap: bool) -> RideOption:
     return min(quotes, key=lambda q: (q.fare, q.eta_minutes) if cheap else (q.eta_minutes, q.fare))
+
+
+def recommend_from_preferences(
+    quotes: list[RideOption],
+    lang: str,
+    *,
+    max_budget: int | None = None,
+    priority: str | None = None,
+    preferred_vehicle: str | None = None,
+    previous_provider: str = '',
+) -> tuple[str, RideOption | None]:
+    """
+    Deterministic quote filtering & ranking:
+    1. Filter unavailable quotes (fare is None).
+    2. Apply mandatory vehicle constraints if present.
+    3. Apply maximum budget without ever silently recommending over-budget options.
+    4. Rank by caller priority ('fastest' vs 'cheapest') or list matching choices.
+    Returns (reply_text, recommended_quote_or_none).
+    """
+    valid = [q for q in quotes if q.fare is not None]
+    if not valid:
+        return unavailable(lang), None
+
+    # Check mandatory vehicle constraint first
+    veh_filtered = [q for q in valid if q.type == preferred_vehicle] if preferred_vehicle else valid
+    if preferred_vehicle and not veh_filtered:
+        return _say(lang, f'Abhi koi {preferred_vehicle} uplabdh nahi hai.', f'{preferred_vehicle} இல்லை.', f'{preferred_vehicle} उपलब्ध नाही.'), None
+
+    if max_budget is not None:
+        affordable = [q for q in veh_filtered if q.fare <= max_budget]
+        if not affordable:
+            cheapest_overall = _rank(valid, True)
+            if preferred_vehicle:
+                cheapest_veh = _rank(veh_filtered, True)
+                msg = _say(
+                    lang,
+                    f'Aapke ₹{max_budget} budget mein koi {preferred_vehicle} nahi hai. {label(cheapest_veh, lang)} ₹{cheapest_veh.fare} ki hai.',
+                    f'உங்கள் ₹{max_budget} பட்ஜெட்டில் {preferred_vehicle} இல்லை. {label(cheapest_veh, lang)} ₹{cheapest_veh.fare}.',
+                    f'तुमच्या ₹{max_budget} बजेटमध्ये {preferred_vehicle} नाही. {label(cheapest_veh, lang)} ₹{cheapest_veh.fare} ला आहे.',
+                )
+                same_type_ok = [q for q in valid if q.fare <= max_budget]
+                if same_type_ok:
+                    alt = _rank(same_type_ok, True)
+                    msg += ' ' + _say(
+                        lang,
+                        f'Budget mein {label(alt, lang)} ₹{alt.fare} uplabdh hai.',
+                        f'பட்ஜெட்டில் {label(alt, lang)} ₹{alt.fare} உள்ளது.',
+                        f'बजेटमध्ये {label(alt, lang)} ₹{alt.fare} उपलब्ध आहे.',
+                    )
+                return msg, None
+            return _say(
+                lang,
+                f'Aapke ₹{max_budget} budget mein koi ride nahi hai. Sabse sasti {label(cheapest_overall, lang)} ₹{cheapest_overall.fare} ki hai.',
+                f'உங்கள் ₹{max_budget} பட்ஜெட்டில் சவாரி இல்லை. குறைந்த கட்டணம் {label(cheapest_overall, lang)} ₹{cheapest_overall.fare}.',
+                f'तुमच्या ₹{max_budget} बजेटमध्ये सवारी नाही. सर्वात स्वस्त {label(cheapest_overall, lang)} ₹{cheapest_overall.fare} आहे.',
+            ), None
+        pool = affordable
+    else:
+        pool = veh_filtered
+
+    if priority in ('cheapest', 'fastest'):
+        best = _rank(pool, cheap=(priority == 'cheapest'))
+        unit = _say(lang, 'minutes', 'நிமிடம்', 'मिनिटे')
+        if priority == 'fastest':
+            scope = _say(lang, 'Aapke budget mein ', 'உங்கள் பட்ஜெட்டில் ', 'तुमच्या बजेटमध्ये ') if max_budget is not None else ''
+            reply = _say(
+                lang,
+                f'{scope}{label(best, lang)} sabse jaldi aayega.\n₹{best.fare} lagenge, {best.eta_minutes} {unit} mein pickup. Kya yeh chunein?',
+                f'{scope}{label(best, lang)} விரைவில் வரும்.\n₹{best.fare}, {best.eta_minutes} {unit} எடுக்கும். இதைத் தேர்ந்தெடுக்கவா?',
+                f'{scope}{label(best, lang)} सर्वात लवकर येईल.\n₹{best.fare} लागतील, {best.eta_minutes} {unit}. हा पर्याय निवडू का?',
+            )
+        else:
+            reply = _say(
+                lang,
+                f'{label(best, lang)} ₹{best.fare} mein milega. Pickup {best.eta_minutes} {unit} mein hoga.',
+                f'{label(best, lang)} ₹{best.fare}. {best.eta_minutes} {unit} இல் வரும்.',
+                f'{label(best, lang)} ₹{best.fare} मध्ये मिळेल. {best.eta_minutes} {unit} लागतील.',
+            )
+        return reply, best
+
+    # Budget stated without priority yet: list matching options naturally with real numbers
+    count = len(pool)
+    if max_budget is not None:
+        all_auto = all(q.type == 'auto' for q in pool)
+        kind_lbl = 'auto' if all_auto else 'rides'
+        header = _say(
+            lang,
+            f'Aapke budget mein {count} {kind_lbl} hain:' if count > 1 else f'Aapke budget mein ek hi option hai:',
+            f'உங்கள் பட்ஜெட்டில் {count} தேர்வுகள் உள்ளன:',
+            f'तुमच्या बजेटमध्ये {count} पर्याय आहेत:',
+        )
+        return f'{header}\n{menu(quotes, lang, pool)}', (pool[0] if count == 1 else None)
+    return f'{menu(quotes, lang, pool)}', (pool[0] if count == 1 else None)
 
 
 def preference_selection(text: str, quotes: list[RideOption]) -> RideOption | None:
@@ -109,12 +268,24 @@ def match_provider_choice(text: str, quotes: list[RideOption]) -> list[RideOptio
     return _named(text, quotes) or [q for q in quotes if q.matches(text)]
 
 
-def _difference(quotes: list[RideOption], named: list[RideOption], lang: str) -> str:
+def _difference(
+    quotes: list[RideOption],
+    named: list[RideOption],
+    lang: str,
+    *,
+    anchor_provider: str = '',
+    max_budget: int | None = None,
+) -> str:
     if len(quotes) < 2:
         return _say(lang, 'Sirf ek option hai.', 'ஒரே தேர்வுதான்.', 'एकच पर्याय आहे.')
-    # Without an explicit pair, compare the lowest fare with the quickest alternative.
-    a = _rank(quotes, True)
-    b = _rank([q for q in quotes if q != a], False)
+
+    # Compare the two active/budget options or recommended anchor vs closest alternative
+    scoped = [q for q in quotes if max_budget is None or q.fare <= max_budget]
+    if len(scoped) < 2:
+        scoped = quotes
+
+    a = _rank(scoped, True)
+    b = _rank([q for q in scoped if q != a], False)
     if len(named) >= 2:
         a = _rank(named, True)
         # “Auto vs car” compares unlike vehicles, not the two autos.
@@ -122,6 +293,13 @@ def _difference(quotes: list[RideOption], named: list[RideOption], lang: str) ->
         b = _rank(other, True)
     elif named and named[0] != a:
         b = named[0]
+    elif anchor_provider:
+        anchor = next((q for q in scoped if q.provider == anchor_provider), None)
+        if anchor:
+            alt = next((q for q in scoped if q != anchor), None)
+            if alt:
+                a, b = (alt, anchor) if anchor.fare >= alt.fare else (anchor, alt)
+
     delta = a.eta_minutes - b.eta_minutes
     unit = _say(lang, 'minutes', 'நிமிடம்', 'मिनिटे')
     timing = (_say(lang, 'pehle', 'முன்னதாக', 'लवकर') if delta > 0
@@ -131,7 +309,17 @@ def _difference(quotes: list[RideOption], named: list[RideOption], lang: str) ->
     return f'{pair}: ₹{b.fare - a.fare} {extra}, {abs(delta)} {unit} {timing}.'
 
 
-def answer(text: str, quotes: list[RideOption], lang: str) -> str | None:
+def answer(
+    text: str,
+    quotes: list[RideOption],
+    lang: str,
+    *,
+    max_budget: int | None = None,
+    priority: str | None = None,
+    preferred_vehicle: str | None = None,
+    anchor_provider: str = '',
+    selected_ride: RideOption | None = None,
+) -> str | None:
     words = _words(text)
     tokens = set(words.split())
     if tokens & {'uber', 'ola', 'rapido', 'ओला', 'उबर', 'रैपिडो'}:
@@ -139,10 +327,75 @@ def answer(text: str, quotes: list[RideOption], lang: str) -> str | None:
                     'இவை மாதிரிக் கட்டணங்கள் மட்டுமே.', 'हे फक्त नमुना दर आहेत.')
     if tokens & {'ac', 'conditioned', 'एसी'}:
         return _say(lang, 'AC ki jaankari nahi hai.', 'ஏசி விவரம் இல்லை.', 'एसीची माहिती नाही.')
+    if tokens & {'rating', 'ratings', 'stars', 'pahunchenge', 'pahunchega'} or any(p in words for p in ('driver rating', 'journey duration', 'travel time', 'trip duration')):
+        if tokens & {'rating', 'ratings', 'stars'} or 'driver rating' in words:
+            return _say(lang, 'Driver rating ki jaankari nahi hai.', 'ஓட்டுநர் மதிப்பீடு தகவல் இல்லை.', 'ड्रायव्हर रेटिंगची माहिती नाही.')
+        return _say(lang, 'Safar ka samay uplabdh nahi hai. Sirf pickup time bataya hai.',
+                    'பயண நேரம் இல்லை. பிக்கப் நேரம் மட்டுமே உள்ளது.', 'प्रवासाचा वेळ उपलब्ध नाही. फक्त पिकअप वेळ दिली आहे.')
+
     limit = _budget(text)
     requested = match_provider_choice(text, quotes)
+
+    # Contextual follow-up: "Pehle wala kitne ka tha?"
+    if any(p in words for p in ('pehle wala kitne', 'pehla wala kitne', 'first one how much', 'pehle wala kya rate')) and quotes:
+        return menu(quotes, lang, [quotes[0]])
+
+    # Contextual follow-up: "Aur sasta kuch hai?" / "Isse sasta koi hai?"
+    if any(p in words for p in ('aur sasta', 'isse sasta', 'koi sasta', 'cheaper option', 'anything cheaper')):
+        ref = selected_ride or next((q for q in quotes if q.provider == anchor_provider), None) or _rank(quotes, False)
+        cheaper = [q for q in quotes if q.fare < ref.fare]
+        if cheaper:
+            best_c = _rank(cheaper, True)
+            save = ref.fare - best_c.fare
+            return _say(
+                lang,
+                f'Haan, {label(best_c, lang)} ₹{best_c.fare} mein milega (₹{save} sasta).',
+                f'ஆம், {label(best_c, lang)} ₹{best_c.fare} (₹{save} குறைவு).',
+                f'होय, {label(best_c, lang)} ₹{best_c.fare} मध्ये मिळेल (₹{save} स्वस्त).',
+            )
+        return _say(lang, 'Isse sasta koi option nahi hai.', 'இதை விட மலிவானது இல்லை.', 'यापेक्षा स्वस्त पर्याय नाही.')
+
+    # Contextual follow-up: "Kitne paise bachenge?" / "Kitna time bachega?"
+    if any(p in words for p in ('kitne paise bachenge', 'kitna paisa bachega', 'how much will i save', 'kitna bachega')):
+        ref = selected_ride or next((q for q in quotes if q.provider == anchor_provider), None) or _rank(quotes, False)
+        cheapest_q = _rank(quotes, True)
+        save = max(0, ref.fare - cheapest_q.fare)
+        if save > 0:
+            return _say(lang, f'{label(cheapest_q, lang)} mein ₹{save} bachenge.',
+                        f'{label(cheapest_q, lang)} ₹{save} மிச்சம்.', f'{label(cheapest_q, lang)} मध्ये ₹{save} वाचतील.')
+        return _say(lang, 'Yeh sabse sasta option hai.', 'இதுவே குறைந்த கட்டணம்.', 'हा सर्वात स्वस्त पर्याय आहे.')
+
+    if any(p in words for p in ('kitna time bachega', 'kitna samay bachega', 'how much time saved')):
+        fastest_q = _rank(quotes, False)
+        slower = [q for q in quotes if q.eta_minutes > fastest_q.eta_minutes]
+        if slower:
+            alt = min(slower, key=lambda q: q.eta_minutes) if not (selected_ride and selected_ride != fastest_q) else selected_ride
+            mins = max(0, alt.eta_minutes - fastest_q.eta_minutes)
+            unit = _say(lang, 'minutes', 'நிமிடம்', 'मिनिटे')
+            return _say(lang, f'{label(fastest_q, lang)} mein pickup {mins} {unit} jaldi hoga.',
+                        f'{label(fastest_q, lang)} {mins} {unit} முன்பே வரும்.',
+                        f'{label(fastest_q, lang)} {mins} {unit} लवकर येईल.')
+        return _say(lang, 'Yeh sabse jaldi pickup option hai.', 'இதுவே விரைவான தேர்வு.', 'हा सर्वात जलद पर्याय आहे.')
+
+    # Contextual follow-up: "Mere budget mein kaunsa best hai?"
+    if ('budget' in tokens and any(k in tokens for k in ('best', 'kaunsa', 'which', 'sahi', 'konsa'))) and limit is None:
+        if max_budget is None:
+            return _say(lang, 'Abhi koi budget set nahi hai. Kitna budget hai?',
+                        'பட்ஜெட் கூறவில்லை. உங்கள் பட்ஜெட் எவ்வளவு?', 'अजून बजेट ठरवलेले नाही. बजेट किती आहे?')
+        reply, _ = recommend_from_preferences(
+            quotes, lang, max_budget=max_budget, priority=priority or 'cheapest', preferred_vehicle=preferred_vehicle,
+        )
+        return reply
+
+    # Ambiguous comparison when >2 quotes and no budget/anchor/named pair
+    if ('dono' in tokens or 'both' in tokens or words in {'compare karo', 'compare these'}) and not requested and not anchor_provider and len(quotes) > 2 and (max_budget is None or len([q for q in quotes if q.fare <= max_budget]) > 2):
+        opts = ', '.join(f'{i}. {q.provider or label(q, lang)}' for i, q in enumerate(quotes, 1))
+        return _say(lang, f'Kaunse do options compare karein: {opts}?',
+                    f'எந்த இரண்டை ஒப்பிட வேண்டும்: {opts}?', f'कोणत्या दोन पर्यायांची तुलना करायची: {opts}?')
+
     if tokens & _DIFF or 'how much more' in words:
-        return _difference(quotes, requested, lang)
+        return _difference(quotes, requested, lang, anchor_provider=anchor_provider, max_budget=max_budget)
+
     cheap = bool(tokens & _CHEAP) or 'lowest fare' in words or 'kam paise' in words
     fast = bool(tokens & _FAST)
     question = '?' in text or '？' in text or bool(tokens & {'which', 'how', 'what', 'kaunsa', 'kya', 'क्या'})

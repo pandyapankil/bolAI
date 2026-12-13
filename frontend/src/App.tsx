@@ -69,7 +69,9 @@ const PERSONAS = [
 const VAD_SILENCE_STOP_MS = 1100
 const VAD_MAX_UTTERANCE_MS = 20000
 const VAD_NO_SPEECH_IDLE_MS = 6500
-const AUTO_LISTEN_ECHO_GUARD_MS = 300
+const AUTO_LISTEN_ECHO_GUARD_MS = 450
+const VAD_MIN_SPEECH_FRAMES = 2
+const VAD_MIN_AUTO_BLOB_BYTES = 1200
 
 function bcp47ForLang(lang: string): string {
   if (lang === 'ta') return 'ta-IN'
@@ -272,6 +274,16 @@ export default function App() {
   const [interimText, setInterimText] = useState('')
   const [voiceError, setVoiceError] = useState<string | null>(null)
   const [silenceCountdownMs, setSilenceCountdownMs] = useState<number | null>(null)
+  const [micDiagnostics, setMicDiagnostics] = useState<{
+    durationMs: number
+    audioSize: number
+    speechDetected: boolean
+    asrProvider: string
+    asrStatus: string
+    confidence: number | null
+    obscured: boolean
+    failureReason: string
+  } | null>(null)
 
   const chatRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -282,6 +294,8 @@ export default function App() {
   const vadIntervalRef = useRef<number | null>(null)
   const autoListenTimerRef = useRef<number | null>(null)
   const vadHasSpokenRef = useRef<boolean>(false)
+  const vadSpeechFramesRef = useRef<number>(0)
+  const vadStartAtRef = useRef<number>(0)
   const manualMicStopRef = useRef<boolean>(false)
   const lastSpeechAtRef = useRef<number>(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -305,6 +319,7 @@ export default function App() {
     conf?: number,
     obscured?: boolean,
     timing?: { endOfSpeechAt: number; audioSubmittedAt: number; transcriptReceivedAt: number },
+    inputSource?: 'voice' | 'keypad' | 'text' | 'qa',
   ) => Promise<void>>(async () => {})
   const triggerSilenceRef = useRef<() => Promise<void>>(async () => {})
   const startListeningRef = useRef<(autoOpened?: boolean) => Promise<void>>(async () => {})
@@ -655,6 +670,7 @@ export default function App() {
     overrideConf?: number,
     overrideObscured?: boolean,
     timing?: { endOfSpeechAt: number; audioSubmittedAt: number; transcriptReceivedAt: number },
+    inputSource?: 'voice' | 'keypad' | 'text' | 'qa',
   ) => {
     const sid = sessionIdRef.current
     if (!sid || !rawText.trim()) return
@@ -667,14 +683,16 @@ export default function App() {
       await stopSpeechNow()
     }
     const text = rawText.trim()
-    const conf = overrideConf ?? confidence
-    const obscured = overrideObscured ?? isObscured
+    const isDigitalKeypad = inputSource === 'keypad'
+    const conf = isDigitalKeypad ? 1.0 : (overrideConf ?? confidence)
+    const obscured = isDigitalKeypad ? false : (overrideObscured ?? isObscured)
+    const resolvedSource = inputSource ?? ((conf < 0.7 || obscured) ? 'qa' : 'text')
     addMsg('caller', `${text}${obscured ? ' [obscured]' : ''}${conf < 0.7 ? ` [conf:${conf.toFixed(2)}]` : ''}`)
     const turnReqAt = performance.now()
     const endOfSpeechAt = timing?.endOfSpeechAt ?? turnReqAt
     const audioSubmittedAt = timing?.audioSubmittedAt ?? endOfSpeechAt
     const transcriptReceivedAt = timing?.transcriptReceivedAt ?? turnReqAt
-    const r = await api.sendTurn(sid, text, conf, obscured)
+    const r = await api.sendTurn(sid, text, conf, obscured, resolvedSource)
     if (sessionIdRef.current !== sid) return
     const turnRespAt = performance.now()
     setSession(r.session)
@@ -772,6 +790,7 @@ export default function App() {
       let srSpeechEndedAt = 0
       let srSubmittedTurn = false
       let srPermissionDenied = false
+      const srStartedAt = performance.now()
       rec.onspeechstart = () => {
         srSpeechEndedAt = 0
         clearSilenceCountdown()
@@ -804,6 +823,16 @@ export default function App() {
           srSubmittedTurn = true
           const transcriptAt = performance.now()
           const endAt = srSpeechEndedAt || transcriptAt
+          setMicDiagnostics({
+            durationMs: Math.round(transcriptAt - srStartedAt),
+            audioSize: 0,
+            speechDetected: true,
+            asrProvider: 'browser_speech',
+            asrStatus: '200',
+            confidence: finalConf,
+            obscured: false,
+            failureReason: 'none',
+          })
           setInterimText('')
           setIsListening(false)
           setVadSpeechDetected(false)
@@ -811,7 +840,7 @@ export default function App() {
             endOfSpeechAt: endAt,
             audioSubmittedAt: endAt,
             transcriptReceivedAt: transcriptAt,
-          })
+          }, 'voice')
         }
       }
       rec.onerror = (ev: any) => {
@@ -819,6 +848,16 @@ export default function App() {
         setIsListening(false)
         setVadSpeechDetected(false)
         setInterimText('')
+        setMicDiagnostics({
+          durationMs: Math.round(performance.now() - srStartedAt),
+          audioSize: 0,
+          speechDetected: false,
+          asrProvider: 'browser_speech',
+          asrStatus: `err:${ev.error || 'unknown'}`,
+          confidence: 0,
+          obscured: true,
+          failureReason: String(ev.error || 'browser_speech_error'),
+        })
         if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed' || ev.error === 'network') {
           srPermissionDenied = true
           setHandsFreeMic(false)
@@ -886,6 +925,8 @@ export default function App() {
       }
       mediaStreamRef.current = stream
       vadHasSpokenRef.current = false
+      vadSpeechFramesRef.current = 0
+      vadStartAtRef.current = performance.now()
       manualMicStopRef.current = false
 
       const mr = new MediaRecorder(stream)
@@ -904,9 +945,10 @@ export default function App() {
           src.connect(analyser)
           const timeData = new Uint8Array(analyser.fftSize)
 
-          const startedAt = performance.now()
+          const startedAt = vadStartAtRef.current
           let noiseFloor = 0.012
           let lastSpeechAt = startedAt
+          let consecutiveActive = 0
           lastSpeechAtRef.current = startedAt
 
           vadIntervalRef.current = window.setInterval(() => {
@@ -923,22 +965,28 @@ export default function App() {
             const now = performance.now()
             const elapsed = now - startedAt
             if (elapsed < 250) {
-              noiseFloor = Math.min(0.035, Math.max(0.005, noiseFloor * 0.7 + rms * 0.3))
-              return
+              // Only calibrate ambient baseline on quiet samples so early caller speech isn't treated as noise.
+              if (rms <= Math.max(0.025, noiseFloor * 2.5)) {
+                noiseFloor = Math.min(0.035, Math.max(0.005, noiseFloor * 0.7 + rms * 0.3))
+              }
             }
 
             const threshold = Math.max(0.012, noiseFloor * 2.2)
             if (rms >= threshold) {
-              if (!vadHasSpokenRef.current) {
-                vadHasSpokenRef.current = true
-                setVadSpeechDetected(true)
-                clearSilenceCountdown()
+              consecutiveActive += 1
+              if (consecutiveActive >= VAD_MIN_SPEECH_FRAMES) {
+                vadSpeechFramesRef.current += 1
+                if (!vadHasSpokenRef.current) {
+                  vadHasSpokenRef.current = true
+                  setVadSpeechDetected(true)
+                  clearSilenceCountdown()
+                }
+                lastSpeechAt = now
+                lastSpeechAtRef.current = now
               }
-              lastSpeechAt = now
-              lastSpeechAtRef.current = now
             } else {
-              // Slowly track ambient noise floor while silent before speech
-              if (!vadHasSpokenRef.current) {
+              consecutiveActive = 0
+              if (!vadHasSpokenRef.current && elapsed >= 250) {
                 noiseFloor = Math.min(0.035, Math.max(0.005, noiseFloor * 0.92 + rms * 0.08))
               }
             }
@@ -972,20 +1020,35 @@ export default function App() {
         setIsListening(false)
         if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid) return
 
+        const durationMs = Math.max(0, Math.round(performance.now() - vadStartAtRef.current))
         const hadVadSpeech = vadHasSpokenRef.current
-        const shouldTranscribe = hadVadSpeech || manualMicStopRef.current
+        const speechFrames = vadSpeechFramesRef.current
+        const manualStop = manualMicStopRef.current
+        const shouldTranscribe = hadVadSpeech || manualStop
         vadHasSpokenRef.current = false
+        vadSpeechFramesRef.current = 0
         manualMicStopRef.current = false
-        if (!shouldTranscribe) {
-          if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid && !isSpeakingRef.current) {
-            startSilenceCountdown()
-          }
-          return
-        }
-
+        const expectedProvider = status?.vertex_asr_selected ? 'vertex_asr' : 'gemini_asr'
         const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
-        if (blob.size === 0) {
-          if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid && !isSpeakingRef.current) {
+
+        if (!shouldTranscribe || blob.size === 0 || (!manualStop && (speechFrames < 1 || blob.size < VAD_MIN_AUTO_BLOB_BYTES))) {
+          setMicDiagnostics({
+            durationMs,
+            audioSize: blob.size,
+            speechDetected: hadVadSpeech,
+            asrProvider: expectedProvider,
+            asrStatus: 'skipped_local',
+            confidence: null,
+            obscured: true,
+            failureReason: blob.size === 0
+              ? 'empty_audio_blob'
+              : !shouldTranscribe
+                ? 'no_speech_captured'
+                : 'speech_too_short_or_noise_spike',
+          })
+          if (handsFreeMicRef.current && sessionIdRef.current === activeSid && !isSpeakingRef.current) {
+            if (autoSilenceEnabledRef.current) startSilenceCountdown()
+          } else if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid && !isSpeakingRef.current) {
             startSilenceCountdown()
           }
           return
@@ -1004,19 +1067,41 @@ export default function App() {
           const res = await api.transcribeAudio(blob, sessionLangRef.current, ctrl.signal)
           if (myCaptureGen !== captureGenRef.current || sessionIdRef.current !== activeSid || ctrl.signal.aborted) return
           const transcriptReceivedAt = performance.now()
+          const confVal = typeof res.confidence === 'number' ? res.confidence : null
+          const obscuredVal = Boolean(res.is_obscured)
+          setMicDiagnostics({
+            durationMs,
+            audioSize: blob.size,
+            speechDetected: hadVadSpeech || manualStop,
+            asrProvider: res.provider || expectedProvider,
+            asrStatus: '200',
+            confidence: confVal,
+            obscured: obscuredVal,
+            failureReason: obscuredVal || res.text === '...' ? 'asr_obscured_or_unintelligible' : 'none',
+          })
           if (res.text) {
             await sendTurnRef.current(res.text, res.confidence, res.is_obscured, {
               endOfSpeechAt,
               audioSubmittedAt,
               transcriptReceivedAt,
-            })
+            }, 'voice')
           } else if (handsFreeMicRef.current && sessionIdRef.current === activeSid) {
             startListeningRef.current(true)
           } else if (autoSilenceEnabledRef.current && sessionIdRef.current === activeSid) {
             startSilenceCountdown()
           }
-        } catch {
+        } catch (err: any) {
           if (myCaptureGen !== captureGenRef.current || ctrl.signal.aborted) return
+          setMicDiagnostics({
+            durationMs,
+            audioSize: blob.size,
+            speechDetected: hadVadSpeech || manualStop,
+            asrProvider: expectedProvider,
+            asrStatus: String(err?.status || 'network_error'),
+            confidence: null,
+            obscured: true,
+            failureReason: err?.status ? `asr_http_${err.status}` : 'asr_network_or_parse_error',
+          })
           setAsrFallbackOffer(speechRecSupported)
           setVoiceError(
             speechRecSupported
@@ -1034,7 +1119,7 @@ export default function App() {
 
       mediaRecorderRef.current = mr
       setIsListening(true)
-      mr.start()
+      mr.start(250)
       if (autoOpened && autoSilenceEnabledRef.current) {
         startSilenceCountdown()
       }
@@ -1372,9 +1457,9 @@ export default function App() {
                   >
                     Interrupt
                   </button>
-                  <div style={{ display: 'inline-flex', gap: 3, marginLeft: 'auto', alignItems: 'center' }} title="Keypad DTMF shortcut">
+                  <div style={{ display: 'inline-flex', gap: 3, marginLeft: 'auto', alignItems: 'center' }} title="Keypad DTMF shortcut (intentional digital input)">
                     {['1', '2', '3'].map(d => (
-                      <button key={d} className="bolai-dtmf" onClick={() => sendTurnText(d)}>{d}</button>
+                      <button key={d} className="bolai-dtmf" onClick={() => sendTurnText(d, 1.0, false, undefined, 'keypad')}>{d}</button>
                     ))}
                   </div>
                 </>
@@ -1444,17 +1529,32 @@ export default function App() {
             )}
 
             {callActive && showQaTools && (
-              <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const, paddingTop: 6, borderTop: `1px solid ${C.border}` }}>
-                <label style={{ fontSize: 11, color: C.muted, display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 165 }}>
-                  <span className="bolai-tabular">Conf <strong style={{ color: confidence < 0.7 ? C.amber : C.green }}>{confidence.toFixed(2)}</strong></span>
-                  <input type="range" min="0" max="1" step="0.05" value={confidence}
-                    onChange={e => setConfidence(parseFloat(e.target.value))}
-                    style={{ flex: 1 }} />
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={isObscured} onChange={e => setIsObscured(e.target.checked)} />
-                  <span style={{ color: isObscured ? C.amber : C.muted }}>Obscured</span>
-                </label>
+              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column' as const, gap: 4, paddingTop: 6, borderTop: `1px solid ${C.border}` }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }}>
+                  <label style={{ fontSize: 11, color: C.muted, display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 165 }}>
+                    <span className="bolai-tabular">Conf <strong style={{ color: confidence < 0.7 ? C.amber : C.green }}>{confidence.toFixed(2)}</strong></span>
+                    <input type="range" min="0" max="1" step="0.05" value={confidence}
+                      onChange={e => setConfidence(parseFloat(e.target.value))}
+                      style={{ flex: 1 }} />
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={isObscured} onChange={e => setIsObscured(e.target.checked)} />
+                    <span style={{ color: isObscured ? C.amber : C.muted }}>Obscured</span>
+                  </label>
+                </div>
+                {micDiagnostics && (
+                  <div
+                    data-testid="mic-diagnostics"
+                    className="bolai-tabular"
+                    style={{ fontSize: 10, color: C.muted, display: 'flex', gap: 8, flexWrap: 'wrap' as const }}
+                  >
+                    <span>Mic: {micDiagnostics.durationMs}ms · {micDiagnostics.audioSize}B</span>
+                    <span>Speech: {micDiagnostics.speechDetected ? 'yes' : 'no'}</span>
+                    <span>ASR: {micDiagnostics.asrProvider} ({micDiagnostics.asrStatus})</span>
+                    <span>Conf: {micDiagnostics.confidence === null ? 'n/a' : micDiagnostics.confidence.toFixed(2)}{micDiagnostics.obscured ? ' [obscured]' : ''}</span>
+                    <span>Reason: {micDiagnostics.failureReason}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1551,6 +1651,9 @@ export default function App() {
                   {showQaTools && <div><span style={{ color: C.muted }}>Step: </span><code style={{ background: C.input, padding: '2px 6px', borderRadius: 4, border: `1px solid ${C.border}` }}>{session.sub_step}</code></div>}
                   {session.pickup && <div><span style={{ color: C.muted }}>Pickup: </span><strong>{session.pickup}</strong></div>}
                   {session.destination && <div><span style={{ color: C.muted }}>Drop: </span><strong>{session.destination}</strong></div>}
+                  {session.preferred_vehicle && !session.ride_type && <div><span style={{ color: C.muted }}>Pref: </span><strong>{session.preferred_vehicle}</strong></div>}
+                  {session.max_budget != null && <div><span style={{ color: C.muted }}>Budget: </span><strong>≤₹{session.max_budget}</strong></div>}
+                  {session.ride_priority && <div><span style={{ color: C.muted }}>Priority: </span><strong>{session.ride_priority}</strong></div>}
                   {session.ride_type && <div><span style={{ color: C.muted }}>Ride: </span><strong>{session.ride_provider} {session.ride_type}</strong></div>}
                   {session.restaurant && <div><span style={{ color: C.muted }}>Restaurant: </span><strong>{session.restaurant}</strong></div>}
                   {session.delivery_address && <div><span style={{ color: C.muted }}>Address: </span><strong>{session.delivery_address}</strong></div>}

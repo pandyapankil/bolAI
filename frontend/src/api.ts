@@ -29,6 +29,9 @@ export interface SessionState {
   pickup: string | null
   destination: string | null
   ride_type: string | null
+  preferred_vehicle?: string | null
+  max_budget?: number | null
+  ride_priority?: string | null
   ride_provider: string
   ride_options: Array<{ provider: string; type: 'auto' | 'car'; fare: number; eta_minutes: number }>
   booking_committed: boolean
@@ -84,11 +87,11 @@ export const api = {
       body: JSON.stringify({ phone, caller_name }),
     }).then(r => r.json()),
 
-  sendTurn: (session_id: string, text: string, confidence?: number, is_obscured?: boolean): Promise<TurnResponse> =>
+  sendTurn: (session_id: string, text: string, confidence?: number, is_obscured?: boolean, input_source: string = 'voice'): Promise<TurnResponse> =>
     fetch(`${BASE}/api/sim/turn`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id, text, confidence, is_obscured: is_obscured ?? false }),
+      body: JSON.stringify({ session_id, text, confidence, is_obscured: is_obscured ?? false, input_source }),
     }).then(r => r.json()),
 
   sendSilence: (session_id: string): Promise<any> =>
@@ -112,12 +115,17 @@ export const api = {
       body: JSON.stringify({ session_id }),
     }).then(r => r.json()),
 
-  transcribeAudio: async (blob: Blob, language: string, signal?: AbortSignal): Promise<{ text: string; confidence?: number; is_obscured?: boolean }> => {
+  transcribeAudio: async (blob: Blob, language: string, signal?: AbortSignal): Promise<{ text: string; confidence?: number; is_obscured?: boolean; model?: string; provider?: string; audio_bytes?: number }> => {
+    const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'mp4' : blob.type.includes('wav') ? 'wav' : 'webm'
     const fd = new FormData()
-    fd.append('audio', blob, 'utterance.webm')
+    fd.append('audio', blob, `utterance.${ext}`)
     fd.append('language', language)
     const res = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: fd, signal })
-    if (!res.ok) throw new Error('Transcription failed')
+    if (!res.ok) {
+      const err: any = new Error(`Transcription failed (HTTP ${res.status})`)
+      err.status = res.status
+      throw err
+    }
     return res.json()
   },
 

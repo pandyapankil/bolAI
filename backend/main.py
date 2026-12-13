@@ -211,6 +211,7 @@ class TurnRequest(BaseModel):
     text: str
     confidence: Optional[float] = None
     is_obscured: bool = False
+    input_source: str = "voice"
 
 
 @app.post("/api/sim/turn")
@@ -220,6 +221,7 @@ def api_sim_turn(req: TurnRequest):
         req.text,
         confidence=req.confidence,
         is_obscured=req.is_obscured,
+        input_source=req.input_source,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="Session not found")

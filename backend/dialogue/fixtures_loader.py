@@ -157,7 +157,15 @@ def has_unknown_place_tokens(text: str) -> bool:
     tokens = nlu._tokenise(text or "")
     if not tokens:
         return False
-    explained = set(_LOCAL_AREA_TOKENS) | set(_BENIGN_TURN_TOKENS) | nlu.RIDE_INTENT | nlu.RIDE_TYPE_AUTO | nlu.RIDE_TYPE_CAR
+    explained = (
+        set(_LOCAL_AREA_TOKENS)
+        | set(_BENIGN_TURN_TOKENS)
+        | nlu.RIDE_INTENT
+        | nlu.RIDE_TYPE_AUTO
+        | nlu.RIDE_TYPE_CAR
+        | nlu.CORRECTION_MARKERS
+        | {"hi", "bhi", "sirf", "only", "chalenge", "chalna", "chalein", "please"}
+    )
     return bool(tokens - explained)
 
 

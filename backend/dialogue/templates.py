@@ -920,3 +920,61 @@ def ride_wait_pending(lang: str) -> str:
     if lang == "hinglish":
         return "Theek hai, main rukti hoon. Taiyaar ho toh haan ya cancel bolein."
     return "Theek hai, main rukti hoon. Taiyaar hone par haan ya cancel bolein."
+
+
+def ride_vehicle_preference_ack(vehicle: str, lang: str) -> str:
+    if lang == "ta":
+        v = "ஆட்டோ" if vehicle == "auto" else "கார்"
+        return f"சரி, {v}வில் செல்லலாம்."
+    if lang == "mr":
+        v = "रिक्षा" if vehicle == "auto" else "गाडी"
+        return f"ठीक आहे, {v}ने जाऊया."
+    return f"Theek hai, {vehicle} se chalenge."
+
+
+def ride_pickup_prompt_with_choices(landmarks: list[str], lang: str) -> str:
+    opts = "\n".join(f"{i+1}. {lm}" for i, lm in enumerate(landmarks[:3]))
+    if lang == "ta":
+        return f"எங்கிருந்து ஏற வேண்டும்?\n{opts}"
+    if lang == "mr":
+        return f"पिकअप कुठून घ्यायचे?\n{opts}"
+    return f"Pickup kahan se karein?\n{opts}"
+
+
+def ride_dest_saved_ask_pickup(destination: str, lang: str) -> str:
+    if lang == "ta":
+        return f"சரி, {destination} செல்ல வேண்டும்.\nஎங்கிருந்து ஏற வேண்டும்?"
+    if lang == "mr":
+        return f"ठीक आहे, {destination} ला जायचे आहे.\nपिकअप कुठून घ्यायचे?"
+    return f"Theek hai, {destination} jaana hai.\nPickup kahan se karein?"
+
+
+def ride_vehicle_preference_note(vehicle: str, lang: str) -> str:
+    if lang == "ta":
+        v = "ஆட்டோ" if vehicle == "auto" else "கார்"
+        return f"நீங்கள் {v} கேட்டீர்கள்."
+    if lang == "mr":
+        v = "रिक्षा" if vehicle == "auto" else "गाडी"
+        return f"तुम्ही {v} सांगितले होते."
+    return f"Aapne {vehicle} kaha tha."
+
+
+def tentative_choice_confirm(label: str, lang: str) -> str:
+    if lang == "ta":
+        return f"உங்களுக்கு {label} வேண்டுமா, சரியா?"
+    if lang == "mr":
+        return f"तुम्हाला {label} हवे आहे का?"
+    if lang == "hi":
+        return f"आपको {label} चाहिए, सही है?"
+    return f"Aapko {label} chahiye, sahi hai?"
+
+
+def choice_keypad_recovery(choices: list[str], lang: str) -> str:
+    opts = ", ".join(f"{i + 1} ({c})" for i, c in enumerate(choices[:3]))
+    if lang == "ta":
+        return f"குரல் தெளிவாக இல்லை. விசைப்பலகையில் {opts} அழுத்தவும்."
+    if lang == "mr":
+        return f"आवाज स्पष्ट आला नाही. कीपॅडवर {opts} दाबा."
+    if lang == "hi":
+        return f"आवाज़ साफ नहीं आई। कीपैड पर {opts} दबाइए।"
+    return f"Awaaz saaf nahi aayi. Keypad par {opts} dabaiye."

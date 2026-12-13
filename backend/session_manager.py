@@ -71,12 +71,19 @@ def cancel_silence_timer(session_id: str) -> None:
 
 def process_turn(session_id: str, text: str,
                  confidence: Optional[float] = None,
-                 is_obscured: bool = False) -> Optional[TurnResult]:
+                 is_obscured: bool = False,
+                 input_source: str = "voice") -> Optional[TurnResult]:
     session = _active_sessions.get(session_id)
     if not session:
         return None
     cancel_silence_timer(session_id)
-    result = _engine.process_turn(session, text, confidence=confidence, is_obscured=is_obscured)
+    result = _engine.process_turn(
+        session,
+        text,
+        confidence=confidence,
+        is_obscured=is_obscured,
+        input_source=input_source,
+    )
     _persist_result(result)
     if result.call_ended:
         _end_session(session_id)

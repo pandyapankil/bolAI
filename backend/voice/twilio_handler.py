@@ -545,7 +545,7 @@ async def twilio_stream_ws(websocket: WebSocket):
                     if bridge:
                         res = await bridge.handle_transcription(digit, confidence=1.0)
                     else:
-                        res = sm.process_turn(session_id, digit, confidence=1.0)
+                        res = sm.process_turn(session_id, digit, confidence=1.0, input_source="dtmf")
                     if res:
                         if res.call_ended:
                             awaiting_goodbye = True

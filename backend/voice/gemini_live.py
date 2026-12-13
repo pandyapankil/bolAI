@@ -255,7 +255,11 @@ async def transcribe_audio_detailed(
                 return None
             return _parse_asr_body(body, model) if body else None
 
-        return await asyncio.to_thread(_call_vertex)
+        res = await asyncio.to_thread(_call_vertex)
+        if res is not None:
+            res.setdefault("provider", "vertex_asr")
+            res["audio_bytes"] = len(audio_bytes)
+        return res
 
     def _call() -> Optional[dict]:
         models = tuple(dict.fromkeys((GEMINI_MODEL, "gemini-flash-lite-latest", "gemini-3.1-flash-lite")))
@@ -267,6 +271,8 @@ async def transcribe_audio_detailed(
                 logger.info("Gemini ASR fell back from %s to %s", models[0], model)
             res = _parse_asr_body(body, model)
             if res:
+                res.setdefault("provider", "gemini_asr")
+                res["audio_bytes"] = len(audio_bytes)
                 return res
         return None
 

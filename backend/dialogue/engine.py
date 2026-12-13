@@ -120,14 +120,19 @@ class DialogueEngine:
 
     def process_turn(self, session: DialogueSession, text: str,
                      confidence: Optional[float] = None,
-                     is_obscured: bool = False) -> TurnResult:
+                     is_obscured: bool = False,
+                     input_source: str = "voice") -> TurnResult:
         """Main dispatcher for every caller utterance."""
         session.touch()
         if text and text.strip():
             # Only two consecutive unanswered silences may end the call.
             session.silence_timeout_count = 0
 
-        if confidence is None:
+        src = (input_source or "voice").strip().lower()
+        if src in ("keypad", "dtmf"):
+            confidence = 1.0
+            is_obscured = False
+        elif confidence is None:
             confidence = nlu.compute_confidence(text, is_obscured=is_obscured)
         low_conf = confidence < 0.7 or is_obscured
 
@@ -267,6 +272,12 @@ class DialogueEngine:
                     session,
                 )
 
+        # Tentative low-confidence numbered choice confirmation (never commits a booking/order)
+        if session.tentative_choice:
+            tentative_resp = self._handle_tentative_choice(session, text, low_conf)
+            if tentative_resp:
+                return tentative_resp
+
         # Route to current state handler
         state = session.state
         if state == DialogueState.GREETING:
@@ -374,6 +385,11 @@ class DialogueEngine:
         session.pickup = None
         session.destination = None
         session.ride_type = None
+        session.preferred_vehicle = None
+        session.max_budget = None
+        session.ride_priority = None
+        session.last_recommended_provider = ""
+        session.last_recommended_type = None
         session.ride_provider = ""
         session.provider_quotes = []
         session.booking_committed = False
@@ -393,7 +409,146 @@ class DialogueEngine:
         session.pending_choices = []
         session.pending_slot = None
         session.slot_retry_counts = {}
+        session.choice_retry_counts = {}
+        session.tentative_choice = None
         session.obscured_pickup_count = 0
+
+    def _menu_prompt_for_slot(self, session: DialogueSession, slot: str) -> str:
+        lang = session.language
+        if slot == "service":
+            session.pending_choices = ["ride", "food", "paperwork"]
+            session.pending_slot = "service"
+            return T.confidence_retry_choices(T.service_choice_labels(lang), lang)
+        if slot == "pickup_choice":
+            choices = session.pending_choices or LANDMARKS[:2]
+            session.pending_choices = choices
+            session.pending_slot = "pickup_choice"
+            return T.ride_offer_landmarks([lm.name for lm in choices], lang)
+        if slot == "dest_choice":
+            dest_choices = [lm for lm in LANDMARKS if lm.name != session.pickup][:3]
+            choices = session.pending_choices or dest_choices
+            session.pending_choices = choices
+            session.pending_slot = "dest_choice"
+            return T.confidence_retry_choices([lm.name for lm in choices], lang)
+        if slot == "restaurant":
+            choices = session.pending_choices or RESTAURANTS[:3]
+            session.pending_choices = choices
+            session.pending_slot = "restaurant"
+            return T.confidence_retry_choices([r.name for r in choices], lang)
+        if slot in ("vehicle", "provider"):
+            return self._ride_menu(session)
+        return self._reprompt_current_step(session)
+
+    def _apply_menu_choice(self, session: DialogueSession, slot: str, idx: int) -> TurnResult:
+        lang = session.language
+        session.choice_retry_counts.pop(slot, None)
+        session.tentative_choice = None
+
+        if slot == "service":
+            intents = ["ride", "food", "paperwork"]
+            chosen_intent = intents[idx]
+            session.slot_retry_counts.pop("service", None)
+            session.pending_choices = []
+            session.pending_slot = None
+            return self._start_intent(session, chosen_intent, "")
+
+        if slot == "pickup_choice":
+            choices = session.pending_choices or LANDMARKS[:2]
+            lm = choices[idx]
+            session.pickup = lm.name
+            session.pending_slot = None
+            session.pending_choices = []
+            session.obscured_pickup_count = 0
+            session.slot_retry_counts["pickup"] = 0
+            if session.destination and session.ride_type:
+                return self._ride_read_back(session)
+            if session.destination:
+                return self._ride_offer_vehicles(session)
+            session.sub_step = "ask_destination"
+            return self._reply_turn(T.ride_ask_destination(lang), session)
+
+        if slot == "dest_choice":
+            dest_choices = [lm for lm in LANDMARKS if lm.name != session.pickup][:3]
+            choices = session.pending_choices or dest_choices
+            lm = choices[idx]
+            session.destination = lm.name
+            session.pending_slot = None
+            session.pending_choices = []
+            session.slot_retry_counts["destination"] = 0
+            return self._ride_offer_vehicles(session)
+
+        if slot == "restaurant":
+            choices = session.pending_choices or RESTAURANTS[:3]
+            r = choices[idx]
+            session.restaurant = r.name
+            session.restaurant_eta = r.prep_minutes
+            session.pending_slot = None
+            session.pending_choices = []
+            session.slot_retry_counts["restaurant"] = 0
+            session.sub_step = "add_items"
+            reply = T.food_ask_items(r.name, lang) + "\n" + T.food_menu_list(r.menu, lang)
+            return self._reply_turn(reply, session)
+
+        if slot in ("vehicle", "provider"):
+            options = session.ride_options
+            return self._select_quote(session, options[idx])
+
+        return self._reply_turn(self._reprompt_current_step(session), session)
+
+    def _handle_tentative_choice(self, session: DialogueSession, text: str, low_conf: bool) -> Optional[TurnResult]:
+        tc = session.tentative_choice
+        if not tc:
+            return None
+        slot = tc["slot"]
+        idx = tc["index"]
+        if low_conf:
+            session.tentative_choice = None
+            return None
+        if nlu.is_affirmative(text) and not nlu.is_wait_or_deferral(text):
+            return self._apply_menu_choice(session, slot, idx)
+        if nlu.is_negative(text) or nlu.is_none_of_these(text):
+            session.tentative_choice = None
+            return self._reply_turn(self._menu_prompt_for_slot(session, slot), session)
+        session.tentative_choice = None
+        return None
+
+    def _handle_low_conf_menu_choice(
+        self,
+        session: DialogueSession,
+        slot: str,
+        text: str,
+        confidence: float,
+        is_obscured: bool,
+        labels: list[str],
+        default_menu_reply: str,
+        guardrail: Optional[dict] = None,
+    ) -> TurnResult:
+        lang = session.language
+        idx = nlu.parse_numbered_choice(text, labels)
+        retries = session.choice_retry_counts.get(slot, 0) + 1
+        session.choice_retry_counts[slot] = retries
+
+        if idx is not None and not is_obscured and confidence < 0.7 and retries == 1:
+            session.tentative_choice = {"slot": slot, "index": idx, "label": labels[idx]}
+            return self._reply_turn(
+                T.tentative_choice_confirm(labels[idx], lang),
+                session,
+                guardrail={
+                    "kind": "low_conf_retry",
+                    "label": "Tentative Choice Clarification",
+                    "detail": f"Low-confidence choice {idx + 1} ({labels[idx]}) — awaiting explicit confirmation",
+                },
+            )
+
+        return self._reply_turn(
+            T.choice_keypad_recovery(labels, lang),
+            session,
+            guardrail=guardrail or {
+                "kind": "low_conf_retry",
+                "label": "Keypad Recovery Suggested",
+                "detail": f"Repeated unclear choice on {slot} — keypad input suggested",
+            },
+        )
 
     def _reprompt_current_step(self, session: DialogueSession) -> str:
         lang = session.language
@@ -401,8 +556,12 @@ class DialogueEngine:
             return T.resume_summary(session.active_flow or "", session.sub_step, self._session_slots(session), lang)
         if session.state == DialogueState.RIDE_FLOW:
             if session.sub_step == "ask_pickup":
+                if session.pending_slot == "pickup_choice" and session.pending_choices:
+                    return T.ride_offer_landmarks([c.name for c in session.pending_choices], lang)
                 return T.ride_ask_pickup(lang)
             if session.sub_step == "ask_destination":
+                if session.pending_slot == "dest_choice" and session.pending_choices:
+                    return T.confidence_retry_choices([c.name for c in session.pending_choices], lang)
                 return T.ride_ask_destination(lang)
             if session.sub_step == "select_vehicle":
                 return self._ride_menu(session)
@@ -475,6 +634,11 @@ class DialogueEngine:
                 pickup=dropped_session.get("pickup"),
                 destination=dropped_session.get("destination"),
                 ride_type=dropped_session.get("ride_type"),
+                preferred_vehicle=dropped_session.get("preferred_vehicle"),
+                max_budget=dropped_session.get("max_budget"),
+                ride_priority=dropped_session.get("ride_priority"),
+                last_recommended_provider=dropped_session.get("last_recommended_provider", ""),
+                last_recommended_type=dropped_session.get("last_recommended_type"),
                 ride_provider=dropped_session.get("ride_provider", ""),
                 provider_quotes=[RideOption(**q) for q in dropped_session.get("provider_quotes", [])],
                 booking_committed=dropped_session.get("booking_committed", False),
@@ -560,6 +724,17 @@ class DialogueEngine:
         punctuation_only = not text.strip(" .,?!…-\t\n")
         if (low_conf or punctuation_only) and session.sub_step in ("start", "ask_service"):
             session.sub_step = "ask_service"
+            if session.pending_slot == "service" and session.pending_choices:
+                labels = T.service_choice_labels(lang)
+                return self._handle_low_conf_menu_choice(
+                    session,
+                    "service",
+                    text,
+                    confidence,
+                    is_obscured,
+                    labels,
+                    T.confidence_retry_choices(labels, lang),
+                )
             retries = session.slot_retry_counts.get("service", 0) + 1
             session.slot_retry_counts["service"] = retries
             guard = {
@@ -580,11 +755,7 @@ class DialogueEngine:
         if session.sub_step == "ask_service":
             choice_idx = nlu.parse_numbered_choice(text, ["ride", "food", "paperwork"])
             if choice_idx is not None:
-                chosen_intent = ["ride", "food", "paperwork"][choice_idx]
-                session.slot_retry_counts.pop("service", None)
-                session.pending_choices = []
-                session.pending_slot = None
-                return self._start_intent(session, chosen_intent, "")
+                return self._apply_menu_choice(session, "service", choice_idx)
 
         return self._route_intent(session, text, confidence)
 
@@ -720,12 +891,25 @@ class DialogueEngine:
             session.sub_step = "ask_pickup"
             route_pickup, route_dest = nlu.extract_route_landmarks(text, resolve_landmark) if text else (None, None)
             ride_opt = resolve_ride(text) if text else None
+            pref_veh = nlu.parse_vehicle_preference(text) if text else None
+            if pref_veh:
+                session.preferred_vehicle = pref_veh
+            elif ride_opt:
+                session.preferred_vehicle = ride_opt.type
+            init_prefs = comparison.extract_session_preferences(text) if text else {}
+            if "max_budget" in init_prefs:
+                session.max_budget = init_prefs["max_budget"]
+            if "priority" in init_prefs:
+                session.ride_priority = init_prefs["priority"]
+            if "preferred_vehicle" in init_prefs:
+                session.preferred_vehicle = init_prefs["preferred_vehicle"]
 
             if route_pickup and route_dest:
                 session.pickup = route_pickup
                 session.destination = route_dest
                 if ride_opt:
                     session.ride_type = ride_opt.type
+                    session.preferred_vehicle = ride_opt.type
                     tr = self._ride_read_back(session)
                     tr.guardrail = {
                         "kind": "multi_slot_extracted",
@@ -743,8 +927,6 @@ class DialogueEngine:
 
             if route_dest:
                 session.destination = route_dest
-                if ride_opt:
-                    session.ride_type = ride_opt.type
 
             route_info = (
                 nlu.extract_route_analysis(
@@ -762,8 +944,6 @@ class DialogueEngine:
                     session.pickup = route_info["pickup"]
                 if route_info["destination"]:
                     session.destination = route_info["destination"]
-                if ride_opt:
-                    session.ride_type = ride_opt.type
 
                 if route_info["pickup_external"] or route_info["dest_external"]:
                     asking_for = "destination" if (session.pickup and not session.destination) else "pickup"
@@ -948,6 +1128,7 @@ class DialogueEngine:
         ride_new = resolve_ride(target)
         if ride_new and not session.provider_quotes and nlu.is_correction(text):
             session.ride_type = ride_new.type
+            session.preferred_vehicle = ride_new.type
             return "ride_type"
 
         lm_new = resolve_landmark(target)
@@ -975,10 +1156,136 @@ class DialogueEngine:
         session.pickup = lm_new.name
         return "pickup"
 
+    def _ride_apply_prefs_in_collection(self, session: DialogueSession, text: str) -> Optional[TurnResult]:
+        """Remember budget/priority/vehicle constraints voiced during pickup or destination steps."""
+        prefs = comparison.extract_session_preferences(text)
+        if not prefs:
+            return None
+        lm, qual = inspect_landmark_candidate(text)
+        route_p, route_d = nlu.extract_route_landmarks(text, resolve_landmark)
+        if lm or qual or route_p or route_d or has_external_place(text):
+            return None
+        lang = session.language
+        if "max_budget" in prefs:
+            session.max_budget = prefs["max_budget"]
+        if "priority" in prefs:
+            session.ride_priority = prefs["priority"]
+        if "preferred_vehicle" in prefs:
+            session.preferred_vehicle = prefs["preferred_vehicle"]
+
+        if session.max_budget is not None:
+            ack = f"Theek hai, ₹{session.max_budget} budget yaad rakha."
+        elif session.ride_priority == "fastest":
+            ack = "Theek hai, sabse jaldi pickup dhoondhenge."
+        elif session.ride_priority == "cheapest":
+            ack = "Theek hai, sabse sasta option dhoondhenge."
+        else:
+            ack = T.ride_vehicle_preference_ack(session.preferred_vehicle or "auto", lang)
+        prompt = self._reprompt_current_step(session)
+        return self._reply_turn(
+            f"{ack}\n{prompt}",
+            session,
+            guardrail={
+                "kind": "fare_comparison",
+                "label": "Preference Saved",
+                "detail": "Session ride constraints saved without assuming missing location",
+            },
+        )
+
+    def _ride_handle_slot_change(self, session: DialogueSession, text: str) -> Optional[TurnResult]:
+        lang = session.language
+        slot_req = nlu.parse_slot_change_request(text)
+        if not slot_req:
+            return None
+        session.booking_committed = False
+        session.pending_slot = None
+        session.pending_choices = []
+        if slot_req == "pickup":
+            session.pickup = None
+            session.ride_type = None
+            session.ride_provider = ""
+            session.slot_retry_counts["pickup"] = 0
+            session.obscured_pickup_count = 0
+            session.sub_step = "ask_pickup"
+            return self._reply_turn(
+                T.ride_ask_pickup(lang),
+                session,
+                guardrail={
+                    "kind": "slot_corrected",
+                    "label": "Pickup Edit Requested",
+                    "detail": f"Asking new pickup (Drop preserved: {session.destination or 'none'})",
+                },
+            )
+        if slot_req == "destination":
+            session.destination = None
+            session.ride_type = None
+            session.ride_provider = ""
+            session.slot_retry_counts["destination"] = 0
+            session.sub_step = "ask_destination"
+            return self._reply_turn(
+                T.ride_ask_destination(lang),
+                session,
+                guardrail={
+                    "kind": "slot_corrected",
+                    "label": "Destination Edit Requested",
+                    "detail": f"Asking new drop (Pickup preserved: {session.pickup or 'none'})",
+                },
+            )
+        tr = self._ride_offer_vehicles(session)
+        tr.guardrail = {
+            "kind": "slot_corrected",
+            "label": "Vehicle Edit Requested",
+            "detail": "Refreshing available vehicle choices without erasing route",
+        }
+        return tr
+
+    def _ride_ack_vehicle_preference(self, session: DialogueSession, vehicle: str) -> TurnResult:
+        """Update remembered vehicle preference while preserving missing slot prompt & pending choices."""
+        lang = session.language
+        session.preferred_vehicle = vehicle
+        if session.ride_type and session.ride_type != vehicle:
+            session.ride_type = None
+            session.ride_provider = ""
+        ack = T.ride_vehicle_preference_ack(vehicle, lang)
+        if session.sub_step == "ask_pickup":
+            if session.pending_slot == "pickup_choice" and session.pending_choices:
+                prompt = T.ride_pickup_prompt_with_choices([c.name for c in session.pending_choices], lang)
+            else:
+                prompt = T.ride_ask_pickup(lang)
+        elif session.sub_step == "ask_destination":
+            if session.pending_slot == "dest_choice" and session.pending_choices:
+                prompt = T.confidence_retry_choices([c.name for c in session.pending_choices], lang)
+            else:
+                prompt = T.ride_ask_destination(lang)
+        else:
+            prompt = self._ride_menu(session)
+        return self._reply_turn(
+            f"{ack}\n{prompt}",
+            session,
+            guardrail={
+                "kind": "slot_corrected",
+                "label": "Vehicle Preference Updated",
+                "detail": f"Preference → {vehicle}; pending slot & choices preserved",
+            },
+        )
+
     def _handle_ride(self, session: DialogueSession, text: str,
                      confidence: float, is_obscured: bool) -> TurnResult:
         lang = session.language
         step = session.sub_step
+        low_conf = confidence < 0.7 or is_obscured
+
+        if not low_conf and nlu.is_wait_or_deferral(text):
+            return self._reply_turn(
+                T.ride_wait_pending(lang),
+                session,
+                remember_reply=False,
+                guardrail={
+                    "kind": "consent_blocked",
+                    "label": "Booking Paused Safely",
+                    "detail": "Wait/deferral detected — route & choices kept pending, 0 bookings created",
+                },
+            )
 
         if step == "ask_pickup":
             return self._ride_handle_pickup(session, text, confidence, is_obscured)
@@ -1043,18 +1350,7 @@ class DialogueEngine:
             choices = session.pending_choices or LANDMARKS[:2]
             numbered_idx = nlu.parse_numbered_choice(text, choices)
             if numbered_idx is not None:
-                lm = choices[numbered_idx]
-                session.pickup = lm.name
-                session.pending_slot = None
-                session.pending_choices = []
-                session.obscured_pickup_count = 0
-                session.slot_retry_counts["pickup"] = 0
-                if session.destination and session.ride_type:
-                    return self._ride_read_back(session)
-                if session.destination:
-                    return self._ride_offer_vehicles(session)
-                session.sub_step = "ask_destination"
-                return self._reply_turn(T.ride_ask_destination(lang), session)
+                return self._apply_menu_choice(session, "pickup_choice", numbered_idx)
 
         if low_conf:
             session.obscured_pickup_count += 1
@@ -1077,7 +1373,16 @@ class DialogueEngine:
                     )
                 session.pending_choices = choices
                 session.pending_slot = "pickup_choice"
-                return self._reply_turn(T.ride_offer_landmarks([lm.name for lm in choices], lang), session)
+                labels = [lm.name for lm in choices]
+                return self._handle_low_conf_menu_choice(
+                    session,
+                    "pickup_choice",
+                    text,
+                    confidence,
+                    is_obscured,
+                    labels,
+                    T.ride_offer_landmarks(labels, lang),
+                )
             if session.obscured_pickup_count == 1:
                 reply = T.ride_obscured_retry(lang)
             else:
@@ -1087,12 +1392,106 @@ class DialogueEngine:
                 session.pending_slot = "pickup_choice"
             return self._reply_turn(reply, session)
 
+        slot_resp = self._ride_handle_slot_change(session, text)
+        if slot_resp:
+            return slot_resp
+
+        pref_resp = self._ride_apply_prefs_in_collection(session, text)
+        if pref_resp:
+            return pref_resp
+
         route_info = nlu.extract_route_analysis(
             text, inspect_landmark_candidate, is_vague_pickup, has_external_place, is_home_pickup
         )
+        route_pickup, route_dest = nlu.extract_route_landmarks(text, resolve_landmark)
+        lm, qual = inspect_landmark_candidate(text)
+        veh_pref = nlu.parse_vehicle_preference(text)
+        dest_cued = bool(any(w in text.lower() for w in ("jaana", "jana", "jaunga", "jaungi", "drop", "destination", "to ", "जाना", "जायचे", "जायचं", "போக")))
+
+        # Pure vehicle preference or correction while pickup (or pickup choices) is pending
+        if (
+            veh_pref
+            and not lm
+            and not qual
+            and not route_pickup
+            and not route_dest
+            and not is_vague_pickup(text)
+            and not has_external_place(text)
+            and not has_unknown_place_tokens(text)
+        ):
+            return self._ride_ack_vehicle_preference(session, veh_pref)
+
+        # Landmark correction while asking pickup (e.g. 'Pickup Station nahi Mandir')
+        if nlu.is_correction(text):
+            updated = self._apply_ride_correction(session, text)
+            if updated == "pickup" and session.pickup:
+                session.pending_slot = None
+                session.pending_choices = []
+                session.obscured_pickup_count = 0
+                session.slot_retry_counts["pickup"] = 0
+                if session.destination and session.ride_type:
+                    return self._ride_read_back(session)
+                if session.destination:
+                    return self._ride_offer_vehicles(session)
+                session.sub_step = "ask_destination"
+                return self._reply_turn(
+                    T.ride_slot_updated("pickup", session.pickup, lang) + " " + T.ride_ask_destination(lang),
+                    session,
+                    guardrail={"kind": "slot_corrected", "label": "Single-Slot Correction", "detail": f"Pickup → {session.pickup}"},
+                )
+
+        if route_pickup and route_dest:
+            session.pickup = route_pickup
+            session.destination = route_dest
+            session.pending_slot = None
+            session.pending_choices = []
+            session.obscured_pickup_count = 0
+            session.slot_retry_counts["pickup"] = 0
+            ride_opt = resolve_ride(text) or (resolve_ride(session.ride_type) if session.ride_type else None)
+            if veh_pref:
+                session.preferred_vehicle = veh_pref
+            if ride_opt:
+                session.ride_type = ride_opt.type
+                session.preferred_vehicle = ride_opt.type
+                tr = self._ride_read_back(session)
+            else:
+                tr = self._ride_offer_vehicles(session)
+            tr.guardrail = {
+                "kind": "multi_slot_extracted",
+                "label": "Multi-Slot Route NLU",
+                "detail": f"{route_pickup} → {route_dest} extracted together",
+            }
+            return tr
+
+        # Destination supplied before pickup (e.g. 'Railway Station jaana hai')
+        if route_dest and not route_pickup and not (route_info and (route_info["pickup_vague"] or route_info["pickup_external"] or route_info["pickup_qualified"])):
+            session.destination = route_dest
+            if veh_pref:
+                session.preferred_vehicle = veh_pref
+            retry = self._check_ride_endpoints(session)
+            if retry:
+                return retry
+            if session.pending_slot == "pickup_choice" and session.pending_choices:
+                prompt = T.ride_dest_saved_ask_pickup(route_dest, lang) + "\n" + "\n".join(
+                    f"{i+1}. {c.name}" for i, c in enumerate(session.pending_choices[:3])
+                )
+            else:
+                prompt = T.ride_dest_saved_ask_pickup(route_dest, lang)
+            return self._reply_turn(
+                prompt,
+                session,
+                guardrail={
+                    "kind": "multi_slot_extracted",
+                    "label": "Destination Saved",
+                    "detail": f"Drop set to {route_dest}; continuing pickup collection",
+                },
+            )
+
         if route_info and not (route_info["pickup"] and route_info["destination"]):
             if route_info["destination"]:
                 session.destination = route_info["destination"]
+            if veh_pref:
+                session.preferred_vehicle = veh_pref
             if route_info["pickup_external"] or route_info["dest_external"]:
                 return self._reply_turn(
                     T.ride_out_of_area(lang, "pickup"),
@@ -1109,6 +1508,23 @@ class DialogueEngine:
                 session.pending_local_landmark = qual_name
                 session.pending_local_slot = qual_slot
                 return self._reply_turn(T.ride_confirm_local_landmark(qual_name, lang), session)
+            if route_info["pickup"]:
+                session.pickup = route_info["pickup"]
+                session.pending_slot = None
+                session.pending_choices = []
+                session.obscured_pickup_count = 0
+                session.slot_retry_counts["pickup"] = 0
+                session.sub_step = "ask_destination"
+                prefix = (T.ride_vehicle_preference_ack(veh_pref, lang) + "\n") if veh_pref else ""
+                return self._reply_turn(
+                    prefix + T.ride_ask_destination(lang),
+                    session,
+                    guardrail={
+                        "kind": "multi_slot_extracted",
+                        "label": "Pickup & Vehicle Extracted",
+                        "detail": f"Pickup → {session.pickup}" + (f", pref → {veh_pref}" if veh_pref else ""),
+                    },
+                )
             if route_info["pickup_vague"]:
                 session.slot_retry_counts["pickup"] = session.slot_retry_counts.get("pickup", 0) + 1
                 return self._reply_turn(
@@ -1135,40 +1551,27 @@ class DialogueEngine:
             session.pending_slot = "pickup_choice"
             return self._reply_turn(reply, session)
 
-        route_pickup, route_dest = nlu.extract_route_landmarks(text, resolve_landmark)
-        if route_pickup and route_dest:
-            session.pickup = route_pickup
-            session.destination = route_dest
-            session.pending_slot = None
-            session.pending_choices = []
-            session.obscured_pickup_count = 0
-            session.slot_retry_counts["pickup"] = 0
-            ride_opt = resolve_ride(text) or (resolve_ride(session.ride_type) if session.ride_type else None)
-            if ride_opt:
-                session.ride_type = ride_opt.type
-                tr = self._ride_read_back(session)
-            else:
-                tr = self._ride_offer_vehicles(session)
-            tr.guardrail = {
-                "kind": "multi_slot_extracted",
-                "label": "Multi-Slot Route NLU",
-                "detail": f"{route_pickup} → {route_dest} extracted together",
-            }
-            return tr
-
-        lm, qual = inspect_landmark_candidate(text)
-        if lm:
+        if lm and not dest_cued:
             session.pickup = lm.name
             session.pending_slot = None
             session.pending_choices = []
             session.obscured_pickup_count = 0
             session.slot_retry_counts["pickup"] = 0
+            if veh_pref:
+                session.preferred_vehicle = veh_pref
             if session.destination and session.ride_type:
                 return self._ride_read_back(session)
             if session.destination:
                 return self._ride_offer_vehicles(session)
             session.sub_step = "ask_destination"
-            return self._reply_turn(T.ride_ask_destination(lang), session)
+            prefix = (T.ride_vehicle_preference_ack(veh_pref, lang) + "\n") if veh_pref else ""
+            return self._reply_turn(prefix + T.ride_ask_destination(lang), session)
+
+        if lm and dest_cued:
+            session.destination = lm.name
+            if veh_pref:
+                session.preferred_vehicle = veh_pref
+            return self._reply_turn(T.ride_dest_saved_ask_pickup(lm.name, lang), session)
 
         if qual:
             session.pending_local_landmark = qual
@@ -1252,14 +1655,23 @@ class DialogueEngine:
             choices = session.pending_choices or dest_choices
             numbered_idx = nlu.parse_numbered_choice(text, choices)
             if numbered_idx is not None:
-                lm = choices[numbered_idx]
-                session.destination = lm.name
-                session.pending_slot = None
-                session.pending_choices = []
-                session.slot_retry_counts["destination"] = 0
-                return self._ride_offer_vehicles(session)
+                return self._apply_menu_choice(session, "dest_choice", numbered_idx)
 
         if low_conf:
+            if session.pending_slot == "dest_choice":
+                choices = session.pending_choices or dest_choices
+                session.pending_choices = choices
+                session.pending_slot = "dest_choice"
+                labels = [lm.name for lm in choices]
+                return self._handle_low_conf_menu_choice(
+                    session,
+                    "dest_choice",
+                    text,
+                    confidence,
+                    is_obscured,
+                    labels,
+                    T.confidence_retry_choices(labels, lang),
+                )
             session.slot_retry_counts["destination"] = session.slot_retry_counts.get("destination", 0) + 1
             if session.slot_retry_counts["destination"] >= 2:
                 names = [lm.name for lm in dest_choices]
@@ -1269,6 +1681,25 @@ class DialogueEngine:
             else:
                 reply = T.confidence_retry_narrow("destination", lang)
             return self._reply_turn(reply, session)
+
+        slot_resp = self._ride_handle_slot_change(session, text)
+        if slot_resp:
+            return slot_resp
+
+        pref_resp = self._ride_apply_prefs_in_collection(session, text)
+        if pref_resp:
+            return pref_resp
+
+        lm, qual = inspect_landmark_candidate(text)
+        veh_pref = nlu.parse_vehicle_preference(text)
+        if (
+            veh_pref
+            and not lm
+            and not qual
+            and not has_external_place(text)
+            and not has_unknown_place_tokens(text)
+        ):
+            return self._ride_ack_vehicle_preference(session, veh_pref)
 
         if nlu.is_correction(text):
             updated = self._apply_ride_correction(session, text)
@@ -1282,6 +1713,8 @@ class DialogueEngine:
                 tr = self._ride_offer_vehicles(session)
                 tr.guardrail = {"kind": "slot_corrected", "label": "Single-Slot Correction", "detail": f"Pickup kept ({session.pickup}), Drop → {session.destination}"}
                 return tr
+            if updated == "ride_type" and session.ride_type:
+                return self._ride_ack_vehicle_preference(session, session.ride_type)
 
         matches = [lm for lm in ambiguous_landmarks(text) if lm.name != session.pickup]
         if len(matches) > 1 and all(m.match_score(text) < 1.0 for m in matches):
@@ -1291,7 +1724,6 @@ class DialogueEngine:
             session.pending_slot = "dest_choice"
             return self._reply_turn(reply, session)
 
-        lm, qual = inspect_landmark_candidate(text)
         if lm:
             session.destination = lm.name
             session.pending_slot = None
@@ -1344,9 +1776,15 @@ class DialogueEngine:
 
     @staticmethod
     def _ride_menu(session: DialogueSession) -> str:
-        if session.provider_quotes:
-            return comparison.provider_menu(session.provider_quotes, session.language)
-        return T.ride_quote_options(RIDES, session.language)
+        menu_txt = (
+            comparison.provider_menu(session.provider_quotes, session.language)
+            if session.provider_quotes
+            else T.ride_quote_options(RIDES, session.language)
+        )
+        if session.preferred_vehicle and not session.ride_type:
+            note = T.ride_vehicle_preference_note(session.preferred_vehicle, session.language)
+            return f"{note}\n{menu_txt}"
+        return menu_txt
 
     @staticmethod
     def _ride_confirmation_text(session: DialogueSession) -> str:
@@ -1363,10 +1801,26 @@ class DialogueEngine:
         session.sub_step = "select_vehicle"
         session.ride_type = None
         session.ride_provider = ""
+        if session.max_budget is not None or session.ride_priority is not None:
+            quotes = session.provider_quotes or demo_ride_quotes()
+            if quotes:
+                session.provider_quotes = quotes
+            reply, rec = comparison.recommend_from_preferences(
+                session.ride_options,
+                session.language,
+                max_budget=session.max_budget,
+                priority=session.ride_priority,
+                preferred_vehicle=session.preferred_vehicle,
+                previous_provider=session.last_recommended_provider,
+            )
+            session.last_recommended_provider = rec.provider if rec else ""
+            session.last_recommended_type = rec.type if rec else None
+            return self._reply_turn(reply, session)
         return self._reply_turn(self._ride_menu(session), session)
 
     def _select_quote(self, session: DialogueSession, ride: RideOption) -> TurnResult:
         session.ride_type = ride.type
+        session.preferred_vehicle = ride.type
         session.ride_provider = ride.provider
         return self._ride_read_back(session)
 
@@ -1387,7 +1841,75 @@ class DialogueEngine:
         choice = comparison.preference_selection(text, options)
         if choice:
             return self._select_quote(session, choice)
-        answer = comparison.answer(text, options, lang)
+
+        words = comparison._words(text)
+        if (
+            session.sub_step == "select_vehicle"
+            and session.last_recommended_provider
+            and words in {"ye wala", "yeh wala", "yehi", "yahi", "yehi wala", "yahi wala", "this one", "theek hai ye wala", "theek hai yeh wala"}
+        ):
+            rec_opt = next((q for q in options if q.provider == session.last_recommended_provider), None)
+            if rec_opt:
+                return self._select_quote(session, rec_opt)
+
+        # Named provider selection (e.g. 'Theek hai, Savera wala')
+        provider_pool = session.provider_quotes or demo_ride_quotes()
+        named_providers = comparison._named(text, provider_pool) if provider_pool else []
+        if len(named_providers) == 1 and "?" not in text and "？" not in text and not (set(words.split()) & comparison._PRICE) and not (set(words.split()) & comparison._DIFF):
+            if not session.provider_quotes and provider_pool:
+                session.provider_quotes = provider_pool
+            return self._select_quote(session, named_providers[0])
+
+        # Preference updates ('Mere paas sirf sau rupaye hain', 'Lekin mujhe jaldi jaana hai', 'Nahi, paise bachane hain')
+        prefs = comparison.extract_session_preferences(text)
+        if prefs:
+            if "max_budget" in prefs:
+                session.max_budget = prefs["max_budget"]
+            if "priority" in prefs:
+                session.ride_priority = prefs["priority"]
+            if "preferred_vehicle" in prefs:
+                session.preferred_vehicle = prefs["preferred_vehicle"]
+                if session.ride_type and session.ride_type != session.preferred_vehicle:
+                    session.ride_type = None
+                    session.ride_provider = ""
+            if not session.provider_quotes:
+                dq = demo_ride_quotes()
+                if dq:
+                    session.provider_quotes = dq
+            options = session.ride_options
+            reply, rec = comparison.recommend_from_preferences(
+                options,
+                lang,
+                max_budget=session.max_budget,
+                priority=session.ride_priority,
+                preferred_vehicle=session.preferred_vehicle,
+                previous_provider=session.last_recommended_provider,
+            )
+            session.last_recommended_provider = rec.provider if rec else ""
+            session.last_recommended_type = rec.type if rec else None
+            session.sub_step = "select_vehicle"
+            session.ride_type = None
+            session.ride_provider = ""
+            return self._reply_turn(
+                reply,
+                session,
+                guardrail={
+                    "kind": "fare_comparison",
+                    "label": "Dynamic Recommendation",
+                    "detail": "Filtered & ranked from quotes — selection & approval still required",
+                },
+            )
+
+        answer = comparison.answer(
+            text,
+            options,
+            lang,
+            max_budget=session.max_budget,
+            priority=session.ride_priority,
+            preferred_vehicle=session.preferred_vehicle,
+            anchor_provider=session.last_recommended_provider,
+            selected_ride=session.selected_ride(),
+        )
         if answer:
             confirming = session.sub_step == "confirm_booking"
             if confirming:
@@ -1411,7 +1933,24 @@ class DialogueEngine:
     def _ride_handle_vehicle_select(self, session: DialogueSession, text: str,
                                     confidence: float, is_obscured: bool = False) -> TurnResult:
         if confidence < 0.7 or is_obscured:
-            return self._reply_turn(self._ride_menu(session), session)
+            options = session.ride_options
+            labels = [
+                f"{r.provider} {r.type.capitalize()}" if session.provider_quotes else r.type.capitalize()
+                for r in options
+            ]
+            slot = "provider" if session.provider_quotes else "vehicle"
+            return self._handle_low_conf_menu_choice(
+                session,
+                slot,
+                text,
+                confidence,
+                is_obscured,
+                labels,
+                self._ride_menu(session),
+            )
+        slot_resp = self._ride_handle_slot_change(session, text)
+        if slot_resp:
+            return slot_resp
         result = self._handle_ride_options(session, text)
         if result:
             return result
@@ -1419,6 +1958,8 @@ class DialogueEngine:
             updated = self._apply_ride_correction(session, text)
             if updated in ("pickup", "destination"):
                 return self._ride_offer_vehicles(session)
+            if updated == "ride_type" and session.ride_type:
+                return self._ride_read_back(session)
         if session.provider_quotes:
             return self._ride_offer_vehicles(session)
         ride = resolve_ride(text)
@@ -1472,6 +2013,10 @@ class DialogueEngine:
                     "detail": "Wait/deferral detected — route & fare kept pending, 0 bookings created",
                 },
             )
+
+        slot_resp = self._ride_handle_slot_change(session, text)
+        if slot_resp:
+            return slot_resp
 
         result = self._handle_ride_options(session, text)
         if result:
@@ -1571,23 +2116,39 @@ class DialogueEngine:
             return self._reply_turn(T.food_list_restaurants(RESTAURANTS, lang), session)
 
         if step == "list_restaurants":
+            rest_choices = RESTAURANTS[:3]
             if low_conf:
+                rest_labels = [r.name for r in rest_choices]
+                if (
+                    session.pending_slot == "restaurant"
+                    or session.slot_retry_counts.get("restaurant", 0) >= 2
+                    or (not is_obscured and nlu.parse_numbered_choice(text, rest_choices) is not None)
+                ):
+                    session.pending_choices = rest_choices
+                    session.pending_slot = "restaurant"
+                    return self._handle_low_conf_menu_choice(
+                        session,
+                        "restaurant",
+                        text,
+                        confidence,
+                        is_obscured,
+                        rest_labels,
+                        T.confidence_retry_choices(rest_labels, lang),
+                    )
                 session.slot_retry_counts["restaurant"] = session.slot_retry_counts.get("restaurant", 0) + 1
                 if session.slot_retry_counts["restaurant"] >= 2:
+                    session.pending_choices = rest_choices
+                    session.pending_slot = "restaurant"
                     return self._reply_turn(
-                        T.confidence_retry_choices([r.name for r in RESTAURANTS[:3]], lang),
+                        T.confidence_retry_choices(rest_labels, lang),
                         session,
                     )
                 return self._reply_turn(T.confidence_retry_narrow("restaurant", lang), session)
 
             numbered_idx = nlu.parse_numbered_choice(text, RESTAURANTS)
             if numbered_idx is not None:
-                r = RESTAURANTS[numbered_idx]
-                session.restaurant = r.name
-                session.restaurant_eta = r.prep_minutes
-                session.sub_step = "add_items"
-                reply = T.food_ask_items(r.name, lang) + "\n" + T.food_menu_list(r.menu, lang)
-                return self._reply_turn(reply, session)
+                session.pending_choices = RESTAURANTS
+                return self._apply_menu_choice(session, "restaurant", numbered_idx)
 
             rest = resolve_restaurant(text)
             if rest:

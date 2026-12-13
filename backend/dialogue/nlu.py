@@ -256,13 +256,25 @@ NUMBER_CHOICE_RE = re.compile(
 )
 
 ORDINAL_WORDS = {
-    "first": 0, "1st": 0, "one": 0, "pehla": 0, "pehle": 0, "ek": 0,
-    "पहला": 0, "पहिले": 0, "पहिला": 0, "pahila": 0, "pahile": 0, "एक": 0, "முதல்": 0, "ஒன்று": 0,
-    "second": 1, "2nd": 1, "two": 1, "doosra": 1, "dusra": 1, "do": 1,
-    "दूसरा": 1, "दुसरे": 1, "दुसरा": 1, "dusre": 1, "दो": 1, "दोन": 1, "இரண்டாவது": 1, "இரண்டு": 1,
-    "third": 2, "3rd": 2, "three": 2, "teesra": 2, "tisra": 2, "teen": 2,
-    "तीसरा": 2, "तिसरे": 2, "तिसरा": 2, "तीन": 2, "மூன்றாவது": 2, "மூன்று": 2,
+    "first": 0, "1st": 0, "one": 0, "pehla": 0, "pehli": 0, "pehle": 0, "ek": 0,
+    "पहला": 0, "पहली": 0, "पहिले": 0, "पहिला": 0, "pahila": 0, "pahile": 0, "एक": 0, "முதல்": 0, "ஒன்று": 0,
+    "second": 1, "2nd": 1, "two": 1, "doosra": 1, "doosri": 1, "dusra": 1, "dusri": 1, "do": 1,
+    "दूसरा": 1, "दूसरी": 1, "दुसरे": 1, "दुसरा": 1, "dusre": 1, "दो": 1, "दोन": 1, "இரண்டாவது": 1, "இரண்டு": 1,
+    "third": 2, "3rd": 2, "three": 2, "teesra": 2, "teesri": 2, "tisra": 2, "tisri": 2, "teen": 2,
+    "तीसरा": 2, "तीसरी": 2, "तिसरे": 2, "तिसरा": 2, "तीन": 2, "மூன்றாவது": 2, "மூன்று": 2,
 }
+
+_CHOICE_PREFIX_TOKENS = {
+    "option", "number", "no", "choice", "ऑप्शन", "नंबर", "विकल्प", "पर्याय", "நம்பர்",
+}
+_CHOICE_SUFFIX_TOKENS = {
+    "one", "wala", "wali", "waala", "waali", "option", "choice",
+    "वाला", "वाली", "पर्याय", "विकल्प",
+}
+_CHOICE_BLOCK_PATTERN = re.compile(
+    r"(?:₹|\brs\.?\b|rupee|rupay|रुप|ரூபா|\b\d{2,}\b|\?|\uff1f)",
+    re.IGNORECASE | re.UNICODE,
+)
 
 
 def normalize_indic(text: str) -> str:
@@ -371,6 +383,7 @@ def is_affirmative(text: str) -> bool:
 
 _RIDE_APPROVAL_FILLER = {
     "hai", "है", "आहे", "aahe", "sure",
+    "ab", "abhi", "now", "अब", "अभी",
     "book", "kar", "karo", "kariye", "kardo", "karna", "dijiye", "do", "de", "dena",
     "it", "please", "pls", "go", "ahead", "kara",
     "बुक", "कर", "करो", "करिए", "करदो", "दीजिए", "दो", "करा",
@@ -501,9 +514,83 @@ def parse_ride_type(text: str) -> str | None:
     return None
 
 
+def parse_vehicle_preference(text: str) -> str | None:
+    """
+    Extract explicit vehicle preference ('auto' | 'car') without treating
+    negations like 'Car nahi chahiye' as selecting 'car', and without treating
+    digits like '1'/'2' as vehicle preferences.
+    """
+    negated, replacement = extract_correction_parts(text)
+    if replacement:
+        tokens = _tokenise(replacement)
+        if tokens & RIDE_TYPE_AUTO:
+            return "auto"
+        if tokens & RIDE_TYPE_CAR:
+            return "car"
+        return None
+    if negated is None and is_negative(text):
+        return None
+    tokens = _tokenise(text)
+    has_auto = bool(tokens & RIDE_TYPE_AUTO)
+    has_car = bool(tokens & RIDE_TYPE_CAR)
+    if has_auto and not has_car:
+        return "auto"
+    if has_car and not has_auto:
+        return "car"
+    return None
+
+
+def parse_excluded_vehicle(text: str) -> str | None:
+    """Detect mandatory vehicle exclusion like 'Car nahi chahiye' -> 'car'."""
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return None
+    _, replacement = extract_correction_parts(text)
+    if replacement and (_tokenise(replacement) & (RIDE_TYPE_AUTO | RIDE_TYPE_CAR)):
+        # Replacement names another vehicle ("Auto nahi car"), not a pure exclusion
+        return None
+    tokens = _tokenise(norm)
+    if is_negative(norm) or any(p in norm for p in ("nahi chahiye", "mat", "नहीं चाहिए", "नको", "வேண்டாம்")):
+        if tokens & RIDE_TYPE_CAR and not (tokens & RIDE_TYPE_AUTO):
+            return "car"
+        if tokens & RIDE_TYPE_AUTO and not (tokens & RIDE_TYPE_CAR):
+            return "auto"
+    return None
+
+
+def parse_slot_change_request(text: str) -> str | None:
+    """
+    Detect explicit requests to edit a booking slot without yet supplying a new value:
+    e.g. 'Pickup change karna hai', 'Drop location change karni hai', 'Vehicle badalna hai'.
+    Returns 'pickup' | 'destination' | 'ride_type' | None.
+    """
+    norm = normalize_indic(text).lower().strip()
+    if not norm:
+        return None
+    tokens = _tokenise(norm)
+    change_cues = {
+        "change", "badalna", "badalni", "badlo", "badal", "edit", "update", "modify",
+        "बदलो", "बदलना", "बदलनी", "बदल", "மாற்று", "மாற்றவும்", "बदला", "बदलायचे",
+    }
+    if not (tokens & change_cues):
+        return None
+    if tokens & {"pickup", "पिकअप", "புறப்படும்"} or "pick up" in norm:
+        return "pickup"
+    if tokens & {"drop", "destination", "ड्रॉप", "செல்லும்"}:
+        return "destination"
+    if tokens & (RIDE_TYPE_AUTO | RIDE_TYPE_CAR | {"vehicle", "gaadi", "गाड़ी", "गाडी", "வாகனம்"}):
+        return "ride_type"
+    return None
+
+
 def parse_numbered_choice(text: str, options: list) -> int | None:
-    """Return 0-based index from numbered choice like '1', '1.', 'option 2', 'first', 'do', or None."""
-    t = normalize_indic(text).strip().lower()
+    """Return 0-based index from numbered/ordinal choice like '1', 'Pehla wala', 'Option two', or None."""
+    norm = normalize_indic(text).strip()
+    if not norm or _CHOICE_BLOCK_PATTERN.search(norm):
+        return None
+    t = norm.lower().strip(" \t\r\n.,!।")
+    if not t:
+        return None
     m = NUMBER_CHOICE_RE.match(t)
     if m:
         idx = int(m.group(1)) - 1
@@ -513,6 +600,24 @@ def parse_numbered_choice(text: str, options: list) -> int | None:
         idx = ORDINAL_WORDS[t]
         if 0 <= idx < len(options):
             return idx
+
+    words = _tokenise_list(t)
+    if not words or len(words) > 4:
+        return None
+    while words and words[0] in _CHOICE_PREFIX_TOKENS:
+        words.pop(0)
+    if len(words) > 1 and words[-1] in _CHOICE_SUFFIX_TOKENS and words[0] != words[-1]:
+        words.pop()
+    if len(words) == 1:
+        tok = words[0]
+        if tok.isdigit() and len(tok) == 1 and tok != "0":
+            idx = int(tok) - 1
+            if 0 <= idx < len(options):
+                return idx
+        if tok in ORDINAL_WORDS:
+            idx = ORDINAL_WORDS[tok]
+            if 0 <= idx < len(options):
+                return idx
     return None
 
 
